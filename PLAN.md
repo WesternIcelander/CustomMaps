@@ -56,7 +56,7 @@ Full write-up: `docs/ps4-custom-levels.md`. In short, the HANDOFF "possible shor
 GoldHEN plugin (custommaps.prx, OpenOrbis C)
  ├─ bridge (submodule): il2cpp_init hook, name lookup, detour, icall swap
  ├─ scan:     list /data/beatsaber/CustomLevels, one entry per folder with Info.dat (native)
- ├─ id:       custom_level_<SHA1 of Info.dat + difficulty files> (SongCore/BeatSaver hash; stable across rescans)
+ ├─ id:       custom_level_<SHA1>, exactly as SongCore on PC (decision 8; reference: tools/maphash.js)
  ├─ info:     GetVersion → v2: StandardLevelInfoSaveData.DeserializeFromJSONString
  │                         v4: JsonConvert.DeserializeObject(string, Type, settings) + MigrateBeatmapLevelSaveData
  ├─ level:    BeatmapBasicData per difficulty, FileSystemPreviewMediaData, BeatmapLevel (hasPrecalculatedData = true),
@@ -178,9 +178,16 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
 6. **The PS4 can't play 360° levels, only 90°.** Skip `360Degree` difficulties (logged), and drop a map only if nothing else
    is left. Load `90Degree`.
 
+7. **Trophies: leave the game's behaviour as it is.** Whatever the game grants for custom levels, it grants. No hook.
+8. **Level ids: the same as Siggi's (modded) PC game.** That's SongCore's id, not vanilla's (vanilla 1.40.6 uses
+   `"custom_level_" + folder name`, `CustomLevelLoader.cs:240`/`:315`). SongCore: `"custom_level_" + SHA1` in upper-case hex
+   over the raw bytes of Info.dat, then for v2/v3 each `_beatmapFilename` in set and difficulty order, for v4
+   `audio.audioDataFilename` then each difficulty's `beatmapDataFilename` and `lightshowDataFilename` (no dedupe). Missing
+   files are skipped. If two folders share a hash, SongCore appends `_<folder name>` to the later one.
+   `tools/maphash.js` is the reference implementation: it matches SongCore's own cache
+   (`BSInstances/1.40.8/UserData/SongCore/SongHashData.dat`) for all 1,380 maps in both, v4 included. The library has
+   no duplicate hashes. An updated map gets a new id and starts with no scores, as on PC.
+
 ## Open questions
 
-1. **Trophies:** should custom levels count toward PSN trophies? Trophy logic doesn't look at the level id, so they do
-   unless the plugin skips `AchievementsEvaluationHandler::HandleSoloFreePlayOverallStatsDataDidUpdate` for our ids.
-2. **Level ids:** OK to use the SongCore/BeatSaver hash (`custom_level_<SHA1>`) rather than the folder name? Scores then
-   follow the map's content: they survive renaming the folder, but an updated version of a map starts with no scores.
+None right now.

@@ -91,10 +91,9 @@ scanning.
 
 ## Level ids
 
-PS4 has no rules for them, so the plugin chooses. Proposed: SongCore's scheme, `custom_level_<SHA1>` in upper-case hex
-over the Info.dat bytes followed by each difficulty file's bytes in Info.dat order. It's stable across rescans and
-folder renames (local scores stick), and it's the hash BeatSaver, ScoreSaber and BeatLeader use, which keeps a future
-online scoreboard open.
+PS4 has no rules for them (no `custom_level_` anywhere). Decision (PLAN decision 8): the same id as Siggi's modded PC
+game, i.e. SongCore's `custom_level_<SHA1>`. The algorithm and the check against SongCore's cache are in PLAN.md and
+`tools/maphash.js`. Trophies: left as the game does them (decision 7), so the AchievementsEvaluationHandler hook is not used.
 
 ## To verify on the console (step 2)
 
