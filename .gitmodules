@@ -1,0 +1,4 @@
+[submodule "external/goldhen-il2cpp-bridge"]
+	path = external/goldhen-il2cpp-bridge
+	url = ../Shared
+	branch = main

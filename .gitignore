@@ -1,0 +1,8 @@
+build/
+bin/
+*.o
+*.elf
+*.oelf
+*.prx
+.mcp.json
+.claude/settings.local.json
