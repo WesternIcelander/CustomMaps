@@ -1,0 +1,186 @@
+# PLAN: Custom map loader for Beat Saber on PS4
+
+## Goal
+
+A GoldHEN plugin (`custommaps.prx`) that makes Beat Saber on PS4 load community custom maps. Maps are stored
+in the PC format under `/data/beatsaber/CustomLevels/<map folder>/`, so a BeatSaver zip can be unzipped, uploaded over FTP
+and played, with no conversion step.
+
+Background, decisions and reasoning so far: `HANDOFF.md`. This file replaces its "Plan" section.
+
+## Status (2026-12-16)
+
+| Area | State |
+|---|---|
+| Versions | ✅ Known from FPFCMode (see Environment) |
+| Game dump, IL2CPP dump, build image, console access | ✅ Shared with FPFCMode, nothing to redo |
+| Recon | ✅ Step 1 done: `docs/ps4-custom-levels.md` (summary + hook set) and `docs/recon/` (details) |
+| Plugin code | ⬜ Not started. Step 2 is next |
+
+## Environment
+
+All of this comes from `../FPFCMode/PLAN.md`, so the "ask Siggi" items in HANDOFF are answered:
+
+- **PS4:** firmware 9.00, GoldHEN v2.4b18.10, plugin loader on. `ps4` MCP (FTP on 2121, klog, screenshots,
+  app launch/quit, virtual pad) at 172.23.54.11.
+- **Game:** CUSA12878, patch 2.04 (the last PS4 update), Unity 2022.3.33f1. Game code is in
+  `Media/Modules/Il2cppUserAssemblies.prx` with v31 metadata. Use only `../GameDump/CUSA12878-patch0`.
+- **Closest PC builds:** 1.40.5 / 1.40.6, vanilla, in `D:\Software\BSManager\BSInstances\`.
+- **Analysis:** PS4 dump at `../Analysis/CUSA12878-2.04/il2cpp/redux/cs/il2cpp.cs`. PC 1.40.6 decompile at
+  `../Analysis/PC-1.40.6/` (since step 1 also `DataModels`, `MediaLoader`, `BeatmapCore`, `GameInit`). ilspycmd:
+  `../Tools/ilspycmd/.store/.../ilspycmd.exe` with `DOTNET_ROLL_FORWARD=Major` (the `.cmd` wrapper doesn't run from Git Bash).
+- **PS4 disassembly:** `node tools/disasm.js "<Class>::<Method>"` (or a VA, or `--find <text>`): GNU objdump in the build
+  image, with call targets, MethodInfo/TypeInfo slots and string literals labelled from the dump. Its index is cached as
+  `../Analysis/CUSA12878-2.04/il2cpp/redux/addr-index.tsv`.
+- **Build:** the `ps4-goldhen-build` Docker image and the shared bridge (`external/goldhen-il2cpp-bridge`, working copy
+  `../Shared`). Copy the pattern from `../FPFCMode/Makefile` and `docker/build.sh`.
+- **Testing without the headset:** FPFCMode installed with `enabled = on`. The command socket on port 9888 (`ui`, `click`,
+  `menu`, `key`) reaches the song list and starts levels; `node ../FPFCMode/tools/fpfccmd.js 172.23.54.11 "<cmd>"`.
+
+## What the dump tells us
+
+Full write-up: `docs/ps4-custom-levels.md`. In short, the HANDOFF "possible shortcut" is **half there**:
+
+- **The data side survived:** v2 Info.dat parser, version detection, v2/v3/v4 beatmap loaders, `FileSystemBeatmapLevelData`,
+  `FileSystemPreviewMediaData`, the level/pack/repository constructors (same signatures as PC 1.40.6), characteristic and
+  environment lookups, `MediaAsyncLoader` (UnityWebRequest audio/texture), FMOD's Ogg Vorbis codec. HANDOFF risks 1 and 2
+  (stripped Unity APIs, unsupported map versions) mostly go away.
+- **The glue is gone:** `CustomLevelLoader`'s methods, the level providers, and the custom branches in `BeatmapLevelsModel`
+  and `BeatmapLevelLoader`. The leftover stubs were inlined into their callers, so hooking them does nothing.
+- **`custom_level_` doesn't exist in the PS4 build**, so every PC special case for custom ids is gone: custom ids would be
+  NotOwned, and their scores would be queued for PSN upload.
+
+## Approach
+
+```
+GoldHEN plugin (custommaps.prx, OpenOrbis C)
+ ├─ bridge (submodule): il2cpp_init hook, name lookup, detour, icall swap
+ ├─ scan:     list /data/beatsaber/CustomLevels, one entry per folder with Info.dat (native)
+ ├─ id:       custom_level_<SHA1 of Info.dat + difficulty files> (SongCore/BeatSaver hash; stable across rescans)
+ ├─ info:     GetVersion → v2: StandardLevelInfoSaveData.DeserializeFromJSONString
+ │                         v4: JsonConvert.DeserializeObject(string, Type, settings) + MigrateBeatmapLevelSaveData
+ ├─ level:    BeatmapBasicData per difficulty, FileSystemPreviewMediaData, BeatmapLevel (hasPrecalculatedData = true),
+ │            FileSystemBeatmapLevelData; mirrors PC CustomLevelLoader.CreateBeatmapLevelFromV3/V4. 360Degree skipped
+ ├─ pack:     one BeatmapLevelPack "Custom Levels" (custom_levelpack_CustomLevels)
+ ├─ hooks:    H1 InstallBindings (settings flag on)   H2 LoadAllBeatmapLevelPacks (repositories + owned ids)
+ │            H3 SetupBeatmapLevelPacks (Custom Songs tab)   H4/H5 BeatmapLevelLoader cache seeding
+ │            H6 PlatformLeaderboardsModel.UploadScore (no upload for our ids)
+ ├─ media:    the game's own MediaAsyncLoader (fallback: LoadImage / stb_vorbis + AudioClip.Create)
+ └─ log:      /data/beatsaber/custommaps.log (truncated per start), one line per map: loaded / skipped + why
+```
+
+The hook table with VAs and details is in `docs/ps4-custom-levels.md`.
+
+Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
+
+- **Resolve by name**, keep dump addresses only as cross-checks, in one header tagged `2.04`.
+- **Log to a file**, not klog (klog doesn't get plugin output on this console).
+- **Hook signatures:** value-type args over 16 bytes go on the stack, and every method takes a trailing `MethodInfo*`.
+  Inlined engine calls must be swapped as icalls, not hooked through their managed wrapper.
+- **Avoid building Tasks in C.** The hook set is chosen so the game's own async code finds our data in caches and
+  repositories; keep it that way.
+- **GC handles** (`il2cpp_gchandle_new`) for every managed object only C references.
+- **Don't `app_quit` a crashed game.** Empty `plugins.ini` and ask Siggi.
+
+## Steps
+
+1. ✅ **Recon.** Done 2026-12-16. Decompiled `DataModels`, `MediaLoader`, `BeatmapCore` and `GameInit` (1.40.6), wrote
+   `tools/disasm.js`, and traced the custom-level path through the PS4 build (three parallel subagents for level
+   construction, load path, media + scores; key claims re-checked by hand). Result: `docs/ps4-custom-levels.md`,
+   details in `docs/recon/`.
+2. **Skeleton plugin + runtime checks.** Repo layout like FPFCMode: `Makefile`, `docker/build.sh`, `src/main.c`, `src/log.c`,
+   `tools/deploy.js` (build, FTP the `.prx`, add it to `plugins.ini` under `[CUSA12878]` without touching the `fpfc.prx`
+   line), `tools/upload-maps.js` (FTP map folders from the PC library to `/data/beatsaber/CustomLevels`). It logs its version,
+   the IL2CPP ready callback, and the result of looking up every class and method in the hook set (MATCH against the dump).
+   Then, from a log-only hook once the menu is up, it answers the "To verify on the console" list in
+   `docs/ps4-custom-levels.md`: settings flags, characteristics (is 90Degree there?), environments, the category control's
+   entries, `System.IO` on `/data` (incl. the non-ASCII folder), `MediaAsyncLoader` on an `.egg` and a cover, and v4 Info.dat
+   through `JsonConvert`. Check it loads with `fpfc.prx` both in `plugins.ini` and removed from it.
+3. **Custom Songs tab.** H1 (and H3 with an empty pack list). Done when the tab shows in Solo and the game survives
+   opening it.
+4. **Metadata.** Scan, ids, Info.dat v2 and v4, build `BeatmapLevel`s and the pack, H2 + H3. Done when the test maps appear
+   with name, author, BPM and difficulties, and selecting one doesn't crash. Every skipped map is logged with the reason.
+5. **Cover images.** Done when covers show in the list and the detail view. Missing or broken cover → default cover.
+6. **Audio.** Song preview in the list, then the full song, through the game's `MediaAsyncLoader`. Fallback: decode with
+   stb_vorbis in the plugin and `AudioClip.Create` + `SetData`.
+7. **Play a level.** H4 + H5 (level data from `FileSystemBeatmapLevelData` via the loader cache). Done when maps in v2, v3
+   and v4 format each play to the end (No Fail, through FPFC), with notes, walls, lights and audio in sync, plus the
+   90Degree map.
+8. **Local scores.** H6. Finishing a custom level saves its score like a built-in level: it shows in the level detail after
+   returning to the menu, and survives a game restart. Nothing for our ids lands in `ScoresToUpload.dat`. Scores on
+   Lawless / Lightshow difficulties survive a reload (or are knowingly lost: see risk 5).
+9. **Robustness.** Bad JSON, missing files, 360Degree (skipped), the other characteristics (Lawless, OneSaber, Lightshow,
+   Legacy, NoArrows), environments the PS4 doesn't have, beatmaps with no version field, mixed versions in one map. Then the
+   whole 1,387-map library: load time, memory, and a menu that stays responsive.
+10. **Later / nice to have:** reload without restarting the game, sort and search, a PC-side batch upload tool
+    (Node: BeatSaver zip → unzip → FTP), an online scoreboard.
+
+## Risks
+
+1. **Rebuilding `CustomLevelLoader` in C is the bulk of the work.** `BeatmapLevel` has a long constructor (preview
+   media, environment names, color schemes, per-difficulty basic data), and some types (`FileSystemBeatmapLevelData`, the
+   per-difficulty generic dictionary) have no static TypeInfo. Mitigation: mirror the PC source line by line, and build
+   small IL2CPP helpers (new object, string, array, list, dictionary, value tuple, GC handle) in the shared bridge.
+2. **v4 Info.dat** has no ready deserializer on PS4. The non-generic `JsonConvert.DeserializeObject` is the plan; a small C
+   JSON parser is the fallback. Only 28 of the 1,387 library maps are v4, so v2 comes first.
+3. **90Degree may be filtered out.** The characteristic collection drops characteristics needing 360° movement when
+   `enable360DegreeLevels` is off (it is, in the PS4 asset). If 90Degree carries that flag, the plugin has to keep it
+   without letting 360Degree in. Checked in step 2.
+4. **Custom Songs tab prefab.** If the PS4 category control has no Custom Songs entry, the tab won't show even with H1
+   and the plugin must add the entry (or show the pack under another category). Checked in step 2.
+5. **Unknown characteristics in the save.** Scores keyed by a characteristic the game doesn't know are dropped when the
+   save reloads. Fine for 360Degree (skipped anyway); for Lawless / Lightshow it means scores that don't stick unless the
+   plugin registers those characteristics.
+6. **Missing environments** crash scene setup (inferred from PC). Map unknown names to `DefaultEnvironment`.
+7. **Audio and covers from `/data`.** `file://` + `EscapeURL` on PS4, FMOD Ogg at runtime and folder names with spaces
+   are all unproven. The stb_vorbis fallback costs memory and load time (a 4-minute song is ~40 MB of float PCM).
+8. **Hook timing.** H1 must beat app init, and the pack must exist before `LoadAllBeatmapLevelPacks`, or the plugin calls
+   `ReloadAllBeatmapLevelPacks` after scanning.
+
+## Decisions (Siggi, 2026-12-16)
+
+1. **Test maps** come from Siggi's PC library, `D:\Software\BSManager\SharedContent\SharedMaps\CustomLevels` (1,387 maps,
+   one flat folder). BeatSaver only if something is missing there. `node tools/mapversions.js <dir>` summarises a folder.
+   The library has (Info.dat / beatmap version, map count):
+
+   | Info.dat | Beatmaps | Maps |
+   |---|---|---|
+   | 2.0.0 | 2.0.0 – 2.6.0, or no version field (15) | ~630 |
+   | 2.0.0 / 2.1.0 | 3.0.0 – 3.3.0 | ~735 |
+   | 4.0.0 / 4.0.1 | 4.1.0 (one map has 3.3.0) | 28 |
+
+   Some maps mix beatmap versions across difficulties. Characteristics: Standard, Lawless, OneSaber, Lightshow, Legacy,
+   NoArrows, 90Degree (8 difficulties), 360Degree (21). About 40 environments, plus odd names such as `Origins`.
+
+   **Starter test set** (folder names start with these BeatSaver keys):
+
+   | Key | Map | Why |
+   |---|---|---|
+   | 1021b | Art Of The Devil | Info 2.0.0, beatmap 2.0.0 |
+   | 1b815 | INFERNO | Info 2.0.0, beatmaps with no version field |
+   | 11a7e | Escape | Info 2.0.0, beatmap 2.2.0 |
+   | 257c4 | Out My Head | Info 2.0.0, beatmap 3.0.0 |
+   | 274ae | Never Gonna Die | Info 2.1.0, mixes 2.6.0 and 3.3.0 |
+   | 340c2 | Accelerate - Phøenix | Info 2.1.0, beatmap 3.2.0, non-ASCII folder name |
+   | 443f3 | 15 Minutes | Info 4.0.1, beatmap 4.1.0 |
+   | 4f5ad | Brighter | Info 4.0.1 with a 3.3.0 beatmap |
+   | 26d52 | Working for the Weekend | 90Degree |
+   | 23571 | A Thousand Miles | 360Degree: must be skipped cleanly |
+
+2. **One pack.** The base game's loader thinks in packs: each `ICustomLevelProvider` returns pack folders, and each becomes a
+   `BeatmapLevelPack` (`custom_levelpack_<folder name>`). Vanilla PC has just the one `CustomLevels` folder, so it shows a single
+   pack. The plugin does the same: one pack, "Custom Levels", from `/data/beatsaber/CustomLevels`. Subfolder packs are dropped.
+3. **Scores are saved locally**, the same as for built-in levels (`PlayerLevelStatsData` by level id). No leaderboard upload.
+   An online scoreboard may come later.
+4. **Two independent plugins.** `custommaps.prx` must load and work with or without `fpfc.prx`. FPFC is only how agents test
+   without the headset. Nothing in this repo may call into FPFC or assume its hooks.
+5. **CLAUDE.md** holds FPFCMode's rules, adapted (commit per finished step, Node for helper scripts, shared bridge workflow).
+6. **The PS4 can't play 360° levels, only 90°.** Skip `360Degree` difficulties (logged), and drop a map only if nothing else
+   is left. Load `90Degree`.
+
+## Open questions
+
+1. **Trophies:** should custom levels count toward PSN trophies? Trophy logic doesn't look at the level id, so they do
+   unless the plugin skips `AchievementsEvaluationHandler::HandleSoloFreePlayOverallStatsDataDidUpdate` for our ids.
+2. **Level ids:** OK to use the SongCore/BeatSaver hash (`custom_level_<SHA1>`) rather than the folder name? Scores then
+   follow the map's content: they survive renaming the folder, but an updated version of a map starts with no scores.
