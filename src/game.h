@@ -44,4 +44,6 @@ static const GameMethod k_game_methods[] = {
 #define RVA_CHARACTERISTIC_COLLECTION_CTOR 0x0096AB50u // BeatmapCharacteristicCollection(collectionSO, appStaticSettings)
 #define RVA_ENVIRONMENTS_LIST_MODEL_CTOR   0x00963010u // EnvironmentsListModel(IEnumerable<EnvironmentInfoSO>)
 #define RVA_SELECT_LEVEL_CATEGORY_SETUP    0x01C2FF20u // SelectLevelCategoryViewController.Setup(LevelCategory, LevelCategory[])
+// SongPreviewPlayer.CrossfadeTo(AudioClip, float musicVolume, float startTime, float duration, bool isDefault, Action)
+#define RVA_SONG_PREVIEW_CROSSFADE_TO      0x01B487A0u
 #define RVA_PSVR_DEVICE_MANAGER_TICK       0x0197B940u // PSVRDeviceManager.Tick(), every frame

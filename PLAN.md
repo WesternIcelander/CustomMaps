@@ -15,7 +15,7 @@ Background, decisions and reasoning so far: `HANDOFF.md`. This file replaces its
 | Versions | ✅ Known from FPFCMode (see Environment) |
 | Game dump, IL2CPP dump, build image, console access | ✅ Shared with FPFCMode, nothing to redo |
 | Recon | ✅ Step 1 done: `docs/ps4-custom-levels.md` (summary + hook set) and `docs/recon/` (details) |
-| Plugin code | ✅ Steps 2–5: skeleton, runtime checks, Custom Songs tab, metadata, covers. Step 6 is next |
+| Plugin code | ✅ Steps 2–6: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio. Step 7 is next |
 
 ## Environment
 
@@ -141,11 +141,15 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
    test maps on the console, `zz-test (missing cover)` and `zz-test (broken cover)` (copies of 1021b; kept for step 10).
    The pack shows the game's own Custom Levels icon, as vanilla PC does for custom packs (cover `null`).
    A cover that starts right but is truncated still fails in the game (null, as on PC).
-6. **Audio.** Song preview in the list, then the full song, through the game's `MediaAsyncLoader` with `file:///` URIs
-   (a 252 s `.egg` streamed fine in step 2).
+6. ✅ **Audio (preview).** Done 2026-12-17. Selecting a custom level plays its preview through the game's own
+   `AudioClipAsyncLoader` / `MediaAsyncLoader` (`file:///` URIs from step 4). Checked with a log-only hook on
+   `SongPreviewPlayer.CrossfadeTo` (`src/probe.c`): Art Of The Devil (v2, 120.75 s, from 53 s for 10 s), Accelerate
+   (non-ASCII folder, 252 s, from 73.6 s for 17 s) and 15 Minutes (v4, 48 kHz, 193.4 s, from 36.4 s), each with the
+   start and length from its Info.dat. The full song is part of step 7.
 7. **Play a level.** H4 + H5 (level data from `FileSystemBeatmapLevelData` via the loader cache). Done when maps in v2, v3
-   and v4 format each play to the end (No Fail, through FPFC), with notes, walls, lights and audio in sync, plus the
-   90Degree map.
+   and v4 format each play to the end (No Fail, through FPFC), with notes, walls, lights and the full song in sync, plus
+   the 90Degree map. Also fixes the detail view's "Error loading data." (duration, notes, NPS) and maps the Info.dat
+   color schemes (step 4 passes `null`).
 8. **Lawless and Lightshow** (decision 9). Register both characteristics the way SongCore does on PC: new
    `BeatmapCharacteristicSO`s (`ScriptableObject.CreateInstance`) with serialized names `Lawless` / `Lightshow`, icon,
    name and description, sorting order after the built-in ones, no rotation, added to `BeatmapCharacteristicCollection`

@@ -459,6 +459,26 @@ __attribute__((unused)) static void hook_tick(void *self, const MethodInfo *mi)
 
 // ------------------------------------------------------------------------------------------------------------
 
+// --- Song previews: SongPreviewPlayer.CrossfadeTo (private overload, every preview goes through it) ----------
+
+typedef void (*crossfade_fn)(void *self, void *clip, float volume, float start, float duration, uint8_t is_default,
+                             void *on_fade_out, const MethodInfo *mi);
+static crossfade_fn orig_crossfade;
+
+static void hook_crossfade(void *self, void *clip, float volume, float start, float duration, uint8_t is_default,
+                           void *on_fade_out, const MethodInfo *mi)
+{
+    if (clip && !is_default) {
+        Il2CppObject *len = call("get_length", obj_method(clip, "get_length", 0), clip, NULL);
+        Il2CppObject *freq = call("get_frequency", obj_method(clip, "get_frequency", 0), clip, NULL);
+        Il2CppObject *st = call("get_loadState", obj_method(clip, "get_loadState", 0), clip, NULL);
+        LOG("probe: song preview: AudioClip length=%.2f s, %d Hz, loadState=%d, start=%.2f s, duration=%.2f s",
+            len ? (double)*(float *)il2cpp.object_unbox(len) : -1.0, freq ? *(int32_t *)il2cpp.object_unbox(freq) : -1,
+            st ? *(int32_t *)il2cpp.object_unbox(st) : -1, (double)start, (double)duration);
+    }
+    orig_crossfade(self, clip, volume, start, duration, is_default, on_fade_out, mi);
+}
+
 static int hook_rva(const char *name, uint32_t rva, void *replacement, void **orig)
 {
     return hook_install(name, il2cpp_module.base + rva, replacement, orig) ? 0 : 1;
@@ -485,6 +505,8 @@ int probe_install_hooks(void)
                        (void **)&orig_env_ctor);
     failed += hook_rva("SelectLevelCategoryViewController.Setup", RVA_SELECT_LEVEL_CATEGORY_SETUP, (void *)hook_category_setup,
                        (void **)&orig_category_setup);
+    failed += hook_rva("SongPreviewPlayer.CrossfadeTo", RVA_SONG_PREVIEW_CROSSFADE_TO, (void *)hook_crossfade,
+                       (void **)&orig_crossfade);
 #if CM_PROBES
     failed += hook_named("", "BeatmapLevelsModel", "LoadAllBeatmapLevelPacks", 0, (void *)hook_load_all_packs,
                          (void **)&orig_load_all_packs);
