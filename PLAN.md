@@ -124,13 +124,19 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
 7. **Play a level.** H4 + H5 (level data from `FileSystemBeatmapLevelData` via the loader cache). Done when maps in v2, v3
    and v4 format each play to the end (No Fail, through FPFC), with notes, walls, lights and audio in sync, plus the
    90Degree map.
-8. **Local scores.** H6. Finishing a custom level saves its score like a built-in level: it shows in the level detail after
+8. **Lawless and Lightshow** (decision 9). Register both characteristics the way SongCore does on PC: new
+   `BeatmapCharacteristicSO`s (`ScriptableObject.CreateInstance`) with serialized names `Lawless` / `Lightshow`, icon,
+   name and description, sorting order after the built-in ones, no rotation, added to `BeatmapCharacteristicCollection`
+   in its constructor hook, so they exist before `PlayerData` loads (scores on them then survive a reload, risk 5).
+   Their names need localization entries (or a hook) so the UI doesn't show raw keys. Icons: the plugin's own art.
+   Done when the Lawless and Lightshow difficulties of the test maps show with icon and name, play, and keep their
+   scores after a restart. Until then, step 4 skips them with a log line.
+9. **Local scores.** H6. Finishing a custom level saves its score like a built-in level: it shows in the level detail after
    returning to the menu, and survives a game restart. Nothing for our ids lands in `ScoresToUpload.dat`. Scores on
    Lawless / Lightshow difficulties survive a reload (or are knowingly lost: see risk 5).
-9. **Robustness.** Bad JSON, missing files, 360Degree (skipped), the other characteristics (Lawless, OneSaber, Lightshow,
-   Legacy, NoArrows), environments the PS4 doesn't have, beatmaps with no version field, mixed versions in one map. Then the
+10. **Robustness.** Bad JSON, missing files, 360Degree (skipped), the other characteristics (OneSaber, Legacy, NoArrows), environments the PS4 doesn't have, beatmaps with no version field, mixed versions in one map. Then the
    whole 1,387-map library: load time, memory, and a menu that stays responsive.
-10. **Later / nice to have:** reload without restarting the game, sort and search, a PC-side batch upload tool
+11. **Later / nice to have:** reload without restarting the game, sort and search, a PC-side batch upload tool
     (Node: BeatSaver zip → unzip → FTP), an online scoreboard.
 
 ## Risks
@@ -143,8 +149,7 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
 3. ~~**90Degree may be filtered out.**~~ Resolved in step 2: 90Degree has `requires360Movement = 0` and is enabled.
 4. ~~**Custom Songs tab prefab.**~~ Resolved in step 2: the entry is in the prefab; only the settings flag is off.
 5. **Unknown characteristics in the save.** Scores keyed by a characteristic the game doesn't know are dropped when the
-   save reloads. Fine for 360Degree (skipped anyway); for Lawless / Lightshow it means scores that don't stick unless the
-   plugin registers those characteristics.
+   save reloads. Fine for 360Degree (skipped anyway). Lawless / Lightshow get registered (step 8) before `PlayerData` loads.
 6. **Missing environments** crash scene setup (inferred from PC). Map unknown names to `DefaultEnvironment`.
 7. ~~**Audio and covers from `/data`.**~~ Resolved in step 2: they load through the game's own loader as `file:///` URIs
    with %-escaped UTF-8 paths. Plain paths fail (the PS4 escapes the slashes).
@@ -201,9 +206,10 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
    `tools/maphash.js` is the reference implementation: it matches SongCore's own cache
    (`BSInstances/1.40.8/UserData/SongCore/SongHashData.dat`) for all 1,380 maps in both, v4 included. The library has
    no duplicate hashes. An updated map gets a new id and starts with no scores, as on PC.
+9. **Lawless and Lightshow are supported** (Siggi, 2026-12-17), as on modded PC: the plugin registers both
+   characteristics (step 8). On PS4 neither exists (PC gets them from SongCore too).
+10. **Push after commits** (Siggi, 2026-12-17). Push `../Shared` before a plugin commit that moves the submodule.
 
 ## Open questions
 
-1. **Lawless and Lightshow difficulties** (141 and 80 difficulties in the library). The PS4 build doesn't have these
-   characteristics; on PC they come from SongCore, not the base game. Skip them (as vanilla PC would), or register
-   them so they show and play like on modded PC?
+None right now.
