@@ -7,7 +7,8 @@
 // later) rather than in plugin_load if your plugin may load first. All functions are safe to call from any thread.
 //
 // Reload: write any content to /data/beatsaber/custommaps/reload. CustomMaps deletes it within a second, rescans
-// /data/beatsaber/CustomLevels and updates the Custom Levels list.
+// /data/beatsaber/CustomLevels and updates the Custom Levels list. During game start (until the Custom Levels pack
+// is built, ~15 s) the file waits; it is handled right after.
 
 #include <stddef.h>
 #include <string.h>
