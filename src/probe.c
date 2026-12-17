@@ -13,7 +13,7 @@
 #include "bridge/il2cpp_bridge.h"
 #include "game.h"
 #include "log.h"
-#include "scan.h"
+#include "library.h"
 
 // Test maps (PLAN.md decision 1) the probes read. Folder names with spaces, parentheses and non-ASCII.
 #define PROBE_V2_DIR "340c2 (Accelerate - Phøenix)"   // Info.dat 2.1.0

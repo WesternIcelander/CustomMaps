@@ -13,7 +13,7 @@
 #include "log.h"
 #include "levels.h"
 #include "probe.h"
-#include "scan.h"
+#include "library.h"
 
 #define attr_public __attribute__((visibility("default")))
 // GoldHEN calls the plugin entry points with a misaligned stack; realign so -O2 SSE stores do not fault.
@@ -71,7 +71,6 @@ static void *attr_entry main_thread(void *arg)
     int bad = check_game_methods();
     LOG("game method lookups: %d bad, hooks: %d failed", bad, g_hooks_failed);
 
-    scan_log_native(CM_LEVELS_DIR);
     notify("CustomMaps: %s", (bad || g_hooks_failed) ? "problems (see custommaps.log)" : "ready");
 
 out:
@@ -98,6 +97,7 @@ int32_t attr_public attr_entry plugin_load(int32_t argc, const char *argv[])
         LOG("loaded v%x (%s), sys_sdk_proc_info failed", CM_VERSION, CM_GIT_REV);
     }
 
+    library_scan_start(); // native only: reads and hashes the maps while the game starts
     OrbisPthread thread;
     int rc = scePthreadCreate(&thread, NULL, main_thread, NULL, "custommaps_main");
     if (rc != 0)

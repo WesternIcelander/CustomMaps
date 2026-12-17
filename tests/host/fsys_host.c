@@ -1,0 +1,72 @@
+// POSIX version of src/fsys.h for host tests.
+#include "fsys.h"
+
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+int fs_is_file(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+int fs_read_file(const char *path, char **data, size_t *len)
+{
+    FILE *f = fopen(path, "rb");
+    *data = NULL;
+    *len = 0;
+    if (!f)
+        return -1;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *buf = malloc((size_t)size + 1);
+    if (!buf || fread(buf, 1, (size_t)size, f) != (size_t)size) {
+        free(buf);
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    buf[size] = 0;
+    *data = buf;
+    *len = (size_t)size;
+    return 0;
+}
+
+int fs_hash_file(const char *path, Sha1 *s)
+{
+    char buf[65536];
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+        sha1_update(s, buf, n);
+    fclose(f);
+    return 0;
+}
+
+int fs_list_dirs(const char *dir, fs_dir_fn fn, void *ctx)
+{
+    DIR *d = opendir(dir);
+    if (!d)
+        return -1;
+    int found = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+            continue;
+        char p[1024];
+        struct stat st;
+        snprintf(p, sizeof(p), "%s/%s", dir, e->d_name);
+        if (stat(p, &st) != 0 || !S_ISDIR(st.st_mode))
+            continue;
+        found++;
+        fn(e->d_name, ctx);
+    }
+    closedir(d);
+    return found;
+}

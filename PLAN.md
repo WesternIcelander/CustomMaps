@@ -15,7 +15,7 @@ Background, decisions and reasoning so far: `HANDOFF.md`. This file replaces its
 | Versions | ✅ Known from FPFCMode (see Environment) |
 | Game dump, IL2CPP dump, build image, console access | ✅ Shared with FPFCMode, nothing to redo |
 | Recon | ✅ Step 1 done: `docs/ps4-custom-levels.md` (summary + hook set) and `docs/recon/` (details) |
-| Plugin code | ✅ Steps 2–3: skeleton, runtime checks, Custom Songs tab. Step 4 is next |
+| Plugin code | ✅ Steps 2–4: skeleton, runtime checks, Custom Songs tab, metadata. Step 5 is next |
 
 ## Environment
 
@@ -116,9 +116,24 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
    (run `make clean` when switching); the settings, characteristics and category logs stay on.
    - With FPFC, the category cells have no labels in the command socket's `ui` list. In order, `click` ids are Music Packs,
      Custom Levels, Favorites, All (11–14 on the Solo screen in this run; re-check with `ui`).
-4. **Metadata.** Scan, ids, Info.dat v2 and v4, build `BeatmapLevel`s and the pack, H2 + H3. Done when the test maps appear
-   with name, author, BPM and difficulties, and selecting one doesn't crash. Every skipped map is logged with the reason.
-5. **Cover images.** Done when covers show in the list and the detail view. Missing or broken cover → default cover.
+4. ✅ **Metadata.** Done 2026-12-17. On the console all 10 test maps show in Custom Levels (and in All) with name,
+   author, BPM, cover and their difficulties; selecting one works.
+   - `src/library.c`: a plugin thread started at load lists `CustomLevels`, reads each Info.dat and computes the SongCore
+     id natively (`maphash.c`, `json.c`, `sha1.c`, `fsys.c`): 10 maps in ~2 s, long before the game needs them.
+     `tests/host/run.sh` runs the same C code on the PC over the whole library and compares with `tools/maphash.js`:
+     identical ids for all 1,387 maps.
+   - `src/levels.c`: H2 waits for the scan (up to 30 s), then builds each level with the game's own parsers and
+     constructors through `il2cpp_runtime_invoke` (10 levels in 40 ms), adds the pack to both repositories and the
+     ids to the always-owned sets. The game builds two `BeatmapLevelsModel`s (two app contexts); both get the pack.
+     H3 fills the Custom Songs list, All and search. Constructor hooks capture the characteristic collection, the
+     environment list and `SpriteAsyncLoader`.
+   - Lawless (2 difficulties) and 360Degree (5) are skipped with a log line; a map with nothing left is skipped.
+   - Covers and preview audio go to `FileSystemPreviewMediaData` as `file:///` URIs, and **covers already show**
+     in the list and the detail view.
+   - The detail view says "Error loading data." under the difficulties: with `hasPrecalculatedData = false` (as PC)
+     it loads the level data for duration and counts, which needs H4/H5 (step 7).
+   - Color schemes from Info.dat are not mapped yet (`null`, the environment's colors): step 7.
+5. **Cover images.** Covers show since step 4. Left: missing or broken cover → default cover, and a pack cover.
 6. **Audio.** Song preview in the list, then the full song, through the game's `MediaAsyncLoader` with `file:///` URIs
    (a 252 s `.egg` streamed fine in step 2).
 7. **Play a level.** H4 + H5 (level data from `FileSystemBeatmapLevelData` via the loader cache). Done when maps in v2, v3
@@ -135,7 +150,9 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
    returning to the menu, and survives a game restart. Nothing for our ids lands in `ScoresToUpload.dat`. Scores on
    Lawless / Lightshow difficulties survive a reload (or are knowingly lost: see risk 5).
 10. **Robustness.** Bad JSON, missing files, 360Degree (skipped), the other characteristics (OneSaber, Legacy, NoArrows), environments the PS4 doesn't have, beatmaps with no version field, mixed versions in one map. Then the
-   whole 1,387-map library: load time, memory, and a menu that stays responsive.
+   whole 1,387-map library: load time, memory, and a menu that stays responsive. The scan reads every difficulty
+   file to hash it (the host run over the library takes ~1 min on the PC); likely needs a hash cache like SongCore's,
+   and H2 must not block startup for long (today it waits up to 30 s for the scan).
 11. **Later / nice to have:** reload without restarting the game, sort and search, a PC-side batch upload tool
     (Node: BeatSaver zip → unzip → FTP), an online scoreboard.
 

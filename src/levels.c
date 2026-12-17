@@ -1,14 +1,661 @@
-// The custom level loader's game hooks (H1-H6 in docs/ps4-custom-levels.md).
+// The custom level loader's game hooks (H1-H6 in docs/ps4-custom-levels.md), and building the levels: the part of
+// PC's CustomLevelLoader (CreateBeatmapLevelFromV3/V4, CreateEnvironmentName) the PS4 build lost, in C.
+//
+// Managed objects are made with il2cpp_object_new + the game's own constructor through il2cpp_runtime_invoke, which
+// takes value-type arguments by pointer, so the long constructors need no hand-written calling convention.
+// GC: everything is built on the game's main thread, whose stack and registers the collector scans. The pack, which
+// only C holds on to, is rooted with a GC handle; so are a few objects while a level is built.
 
 #include "levels.h"
 
 #include <stdio.h>
+#include <string.h>
+
+#include <orbis/libkernel.h>
 
 #include "bridge/hook.h"
 #include "bridge/il2cpp_bridge.h"
+#include "fsys.h"
+#include "library.h"
 #include "log.h"
 
+#define PACK_ID   "custom_levelpack_CustomLevels" // SongCore's id for the CustomLevels folder
+#define PACK_NAME "Custom Levels"
+
+#define DEFAULT_ENVIRONMENT                "DefaultEnvironment"
+#define DEFAULT_ALL_DIRECTIONS_ENVIRONMENT "GlassDesertEnvironment"
+
+#define LIBRARY_WAIT_MS 30000
+
 typedef void (*method0_fn)(void *self, const MethodInfo *mi);
+typedef void (*method1_fn)(void *self, void *a, const MethodInfo *mi);
+typedef void (*method2_fn)(void *self, void *a, void *b, const MethodInfo *mi);
+typedef void (*method3i_fn)(void *self, void *a, void *b, int32_t c, const MethodInfo *mi);
+
+#define AT(obj, off, type) (*(type *)((uint8_t *)(obj) + (off)))
+
+// --- Managed helpers -----------------------------------------------------------------------------------------
+
+static char g_err[1024];
+
+static Il2CppObject *call(const char *what, const MethodInfo *m, void *obj, void **params)
+{
+    if (!m) {
+        snprintf(g_err, sizeof(g_err), "method not found");
+        LOG("levels: %s: method not found", what);
+        return NULL;
+    }
+    Il2CppObject *r = bridge_invoke(m, obj, params, g_err, sizeof(g_err));
+    if (g_err[0])
+        LOG("levels: %s threw: %.500s", what, g_err);
+    return r;
+}
+
+static const MethodInfo *method_of(Il2CppClass *k, const char *name, int argc)
+{
+    const MethodInfo *m = k ? il2cpp.class_get_method_from_name(k, name, argc) : NULL;
+    if (!m)
+        LOG("levels: %s has no %s/%d", k ? il2cpp.class_get_name(k) : "(null class)", name, argc);
+    return m;
+}
+
+// new T(args...) through the constructor with `argc` parameters. NULL if it threw.
+static void *new_object(Il2CppClass *k, int argc, void **args)
+{
+    if (!k)
+        return NULL;
+    void *o = il2cpp.object_new(k);
+    char what[96];
+    snprintf(what, sizeof(what), "%s..ctor", il2cpp.class_get_name(k));
+    call(what, method_of(k, ".ctor", argc), o, args);
+    return g_err[0] ? NULL : o;
+}
+
+static void set_ref(void *obj, int off, void *value)
+{
+    void **field = (void **)((uint8_t *)obj + off);
+    if (il2cpp.gc_wbarrier_set_field)
+        il2cpp.gc_wbarrier_set_field(obj, field, value);
+    else
+        *field = value;
+}
+
+static Il2CppString *str(const char *utf8) { return il2cpp.string_new(utf8); }
+
+static char *utf8(Il2CppString *s, char *out, size_t cap) { return bridge_string_utf8(s, out, cap); }
+
+static int array_len(void *a) { return a ? (int)il2cpp.array_length((Il2CppArray *)a) : 0; }
+
+static void *array_at(void *a, int i) { return bridge_array_data((Il2CppArray *)a)[i]; }
+
+static int same_string(Il2CppString *a, Il2CppString *b)
+{
+    int n = il2cpp.string_length(a);
+    return n == il2cpp.string_length(b) && memcmp(il2cpp.string_chars(a), il2cpp.string_chars(b), (size_t)n * 2) == 0;
+}
+
+// GC roots for the level being built.
+static uint32_t g_tmp_roots[16];
+static int g_tmp_count;
+
+static void *keep(void *obj)
+{
+    if (obj && g_tmp_count < (int)(sizeof(g_tmp_roots) / sizeof(g_tmp_roots[0])))
+        g_tmp_roots[g_tmp_count++] = il2cpp.gchandle_new(obj, false);
+    return obj;
+}
+
+static void release_kept(void)
+{
+    while (g_tmp_count)
+        il2cpp.gchandle_free(g_tmp_roots[--g_tmp_count]);
+}
+
+// --- Game instances, captured from their constructors ---------------------------------------------------------
+
+static void *g_characteristics; // BeatmapCharacteristicCollection
+static void *g_environments;    // EnvironmentsListModel
+static void *g_sprite_loader;   // SpriteAsyncLoader (cover images)
+static void *g_audio_loader;    // AudioClipAsyncLoader (preview audio), from BeatmapLevelsModel's level loader
+
+static method2_fn orig_characteristics_ctor;
+static void hook_characteristics_ctor(void *self, void *collection_so, void *app_static, const MethodInfo *mi)
+{
+    orig_characteristics_ctor(self, collection_so, app_static, mi);
+    g_characteristics = self;
+}
+
+static method1_fn orig_environments_ctor;
+static void hook_environments_ctor(void *self, void *infos, const MethodInfo *mi)
+{
+    orig_environments_ctor(self, infos, mi);
+    g_environments = self;
+}
+
+static method3i_fn orig_sprite_loader_ctor;
+static void hook_sprite_loader_ctor(void *self, void *load, void *destroy, int32_t cache_size, const MethodInfo *mi)
+{
+    orig_sprite_loader_ctor(self, load, destroy, cache_size, mi);
+    g_sprite_loader = self;
+}
+
+// --- Classes and methods the builder uses ----------------------------------------------------------------------
+
+static struct {
+    int resolved, ok;
+    Il2CppClass *string, *level, *basic_data, *basic_data_dict, *pack, *repository, *preview, *v4_save_data;
+    const MethodInfo *deserialize_v2, *deserialize_object, *migrate_v4, *characteristic_by_name, *environment_by_name,
+        *dict_add;
+    void *json_settings; // JsonSettings.readableWithDefault
+} R;
+
+static int resolve(void)
+{
+    if (R.resolved)
+        return R.ok;
+    R.resolved = 1;
+    R.string = il2cpp.class_from_name(il2cpp.get_corlib(), "System", "String");
+    R.level = bridge_find_class(NULL, "", "BeatmapLevel");
+    R.basic_data = bridge_find_class(NULL, "", "BeatmapBasicData");
+    R.pack = bridge_find_class(NULL, "", "BeatmapLevelPack");
+    R.repository = bridge_find_class(NULL, "", "BeatmapLevelsRepository");
+    R.preview = bridge_find_class(NULL, "", "FileSystemPreviewMediaData");
+    R.v4_save_data = bridge_find_class(NULL, "BeatmapLevelSaveDataVersion4", "BeatmapLevelSaveData");
+    // Dictionary<(BeatmapCharacteristicSO, BeatmapDifficulty), BeatmapBasicData>: the type of BeatmapLevel's field.
+    FieldInfo *f = R.level ? il2cpp.class_get_field_from_name(R.level, "_beatmapBasicDatas") : NULL;
+    R.basic_data_dict = f ? il2cpp.class_from_type(il2cpp.field_get_type(f)) : NULL;
+    R.dict_add = R.basic_data_dict ? il2cpp.class_get_method_from_name(R.basic_data_dict, "TryAdd", 2) : NULL;
+    if (!R.dict_add)
+        R.dict_add = method_of(R.basic_data_dict, "Add", 2);
+    R.deserialize_v2 = bridge_find_method(NULL, "", "StandardLevelInfoSaveData", "DeserializeFromJSONString", 1);
+    // JsonConvert.DeserializeObject(string, Type, JsonSerializerSettings): the name lookup finds another overload.
+    R.deserialize_object = bridge_find_method_rva(NULL, "Newtonsoft.Json", "JsonConvert", 0x020B4C60);
+    R.migrate_v4 = bridge_find_method(NULL, "BeatmapDataLoaderVersion4", "BeatmapLevelSaveDataUtils",
+                                      "MigrateBeatmapLevelSaveData", 1);
+    R.characteristic_by_name =
+        bridge_find_method(NULL, "", "BeatmapCharacteristicCollection", "GetBeatmapCharacteristicBySerializedName", 1);
+    R.environment_by_name =
+        bridge_find_method(NULL, "", "EnvironmentsListModel", "GetEnvironmentInfoBySerializedName", 1);
+    Il2CppClass *settings = bridge_find_class(NULL, "BGLib.JsonExtension", "JsonSettings");
+    if (settings)
+        bridge_static_field(settings, "readableWithDefault", &R.json_settings);
+
+    struct { const char *name; const void *p; } need[] = {
+        {"System.String", R.string}, {"BeatmapLevel", R.level}, {"BeatmapBasicData", R.basic_data},
+        {"BeatmapLevelPack", R.pack}, {"BeatmapLevelsRepository", R.repository},
+        {"FileSystemPreviewMediaData", R.preview}, {"BeatmapLevelSaveData (v4)", R.v4_save_data},
+        {"BeatmapLevel._beatmapBasicDatas type", R.basic_data_dict}, {"Dictionary.TryAdd/Add", R.dict_add},
+        {"StandardLevelInfoSaveData.DeserializeFromJSONString", R.deserialize_v2},
+        {"JsonConvert.DeserializeObject(string, Type, settings)", R.deserialize_object},
+        {"MigrateBeatmapLevelSaveData", R.migrate_v4},
+        {"GetBeatmapCharacteristicBySerializedName", R.characteristic_by_name},
+        {"GetEnvironmentInfoBySerializedName", R.environment_by_name},
+        {"JsonSettings.readableWithDefault", R.json_settings},
+    };
+    R.ok = 1;
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); i++) {
+        if (!need[i].p) {
+            LOG("levels: not found: %s", need[i].name);
+            R.ok = 0;
+        }
+    }
+    return R.ok;
+}
+
+// --- Building blocks -------------------------------------------------------------------------------------------
+
+static Il2CppArray *string_array(Il2CppString **items, int n)
+{
+    Il2CppArray *a = il2cpp.array_new(R.string, (uintptr_t)n);
+    for (int i = 0; i < n; i++)
+        bridge_array_set_ref(a, (uintptr_t)i, items[i]);
+    return a;
+}
+
+// Path or file name -> %-escaped UTF-8, '/' kept. MediaAsyncLoader takes paths containing "://" as they are,
+// while it turns a plain path into an invalid URI on PS4 (docs/ps4-custom-levels.md, "Verified on the console", 6).
+static void uri_escape(const char *p, char *out, size_t cap)
+{
+    size_t n = 0;
+    for (const unsigned char *s = (const unsigned char *)p; *s && n + 4 < cap; s++) {
+        if ((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || (*s >= '0' && *s <= '9') || strchr("/-_.~", *s))
+            out[n++] = (char)*s;
+        else
+            n += (size_t)snprintf(out + n, cap - n, "%%%02X", *s);
+    }
+    out[n] = 0;
+}
+
+static Il2CppString *escaped(Il2CppString *file_name)
+{
+    char name[512], esc[1536];
+    uri_escape(utf8(file_name, name, sizeof(name)), esc, sizeof(esc));
+    return str(esc);
+}
+
+// PC CustomLevelLoader.CreateEnvironmentName: the environment's serialized name, or the default's if the game
+// doesn't have it. An EnvironmentName is a struct holding just that string.
+static Il2CppString *environment_name(Il2CppString *name, const char *fallback)
+{
+    void *info = NULL;
+    if (name && il2cpp.string_length(name) > 0) {
+        void *args[1] = {name};
+        info = call("GetEnvironmentInfoBySerializedName", R.environment_by_name, g_environments, args);
+    }
+    if (!info) {
+        void *args[1] = {str(fallback)};
+        info = call("GetEnvironmentInfoBySerializedName", R.environment_by_name, g_environments, args);
+    }
+    return info ? AT(info, 0x30, Il2CppString *) : str(fallback); // EnvironmentInfoSO._serializedName
+}
+
+static void *characteristic(Il2CppString *name)
+{
+    void *args[1] = {name};
+    return call("GetBeatmapCharacteristicBySerializedName", R.characteristic_by_name, g_characteristics, args);
+}
+
+// BeatmapDifficultySerializedMethods.BeatmapDifficultyFromSerializedName (exact names), or -1.
+static int difficulty_from_name(Il2CppString *name)
+{
+    static const char *names[] = {"Easy", "Normal", "Hard", "Expert", "ExpertPlus"};
+    char buf[32];
+    utf8(name, buf, sizeof(buf));
+    for (int i = 0; i < 5; i++)
+        if (strcmp(buf, names[i]) == 0)
+            return i;
+    return -1;
+}
+
+// What one level is built from, read from either Info.dat version.
+typedef struct LevelParts {
+    Il2CppString *song_name, *song_sub_name, *song_author, *cover_file, *preview_file;
+    Il2CppArray *mappers, *lighters;
+    float bpm, lufs, song_time_offset, preview_start, preview_duration, song_duration;
+    void *dict; // Dictionary<(BeatmapCharacteristicSO, BeatmapDifficulty), BeatmapBasicData>
+    int difficulties;
+    char skipped[256]; // difficulties of characteristics the game doesn't have
+} LevelParts;
+
+static void note_skipped(LevelParts *p, Il2CppString *characteristic_name, int count)
+{
+    char name[64], item[96];
+    utf8(characteristic_name, name, sizeof(name));
+    snprintf(item, sizeof(item), "%s%s x%d", p->skipped[0] ? ", " : "", name[0] ? name : "(no name)", count);
+    strncat(p->skipped, item, sizeof(p->skipped) - strlen(p->skipped) - 1);
+}
+
+static void add_basic_data(LevelParts *p, void *ch, int difficulty, float njs, float offset, Il2CppString *env,
+                           Il2CppArray *mappers, Il2CppArray *lighters)
+{
+    int32_t zero = 0;
+    void *color_scheme = NULL; // color schemes: step 7
+    void *args[10] = {&njs, &offset, &env, color_scheme, &zero, &zero, &zero, &zero, mappers, lighters};
+    void *data = new_object(R.basic_data, 10, args);
+    if (!data)
+        return;
+    struct { void *characteristic; int32_t difficulty; int32_t pad; } key = {ch, difficulty, 0};
+    void *add_args[2] = {&key, data};
+    Il2CppObject *added = call("Dictionary.TryAdd", R.dict_add, p->dict, add_args);
+    if (!g_err[0] && (!added || *(uint8_t *)il2cpp.object_unbox(added)))
+        p->difficulties++;
+}
+
+// Info.dat 2.x (StandardLevelInfoSaveData), as PC CreateBeatmapLevelFromV3.
+static void read_v2(LevelParts *p, void *sd)
+{
+    p->song_name = AT(sd, 0x18, Il2CppString *);
+    p->song_sub_name = AT(sd, 0x20, Il2CppString *);
+    p->song_author = AT(sd, 0x28, Il2CppString *);
+    p->bpm = AT(sd, 0x38, float);
+    p->song_time_offset = AT(sd, 0x3C, float);
+    p->preview_start = AT(sd, 0x48, float);
+    p->preview_duration = AT(sd, 0x4C, float);
+    p->preview_file = AT(sd, 0x50, Il2CppString *); // _songFilename
+    p->cover_file = AT(sd, 0x58, Il2CppString *);
+    p->lufs = -6.0f;
+
+    // Mappers: _levelAuthorName split at ',' and '&', trimmed.
+    Il2CppString *mappers[32];
+    int n = 0;
+    char authors[512];
+    utf8(AT(sd, 0x30, Il2CppString *), authors, sizeof(authors));
+    if (authors[0]) {
+        for (char *s = authors; n < 32;) {
+            char *end = s + strcspn(s, ",&"), sep = *end;
+            *end = 0;
+            while (*s == ' ' || *s == '\t')
+                s++;
+            for (char *e = s + strlen(s); e > s && (e[-1] == ' ' || e[-1] == '\t');)
+                *--e = 0;
+            mappers[n++] = str(s);
+            if (!sep)
+                break;
+            s = end + 1;
+        }
+    }
+    p->mappers = string_array(mappers, n);
+    p->lighters = string_array(NULL, 0);
+    Il2CppArray *none = p->lighters;
+
+    // Environments: _environmentNames if present, else [_environmentName, _allDirectionsEnvironmentName].
+    Il2CppArray *names = AT(sd, 0x70, Il2CppArray *);
+    int use_list = array_len(names) > 0;
+    Il2CppString *envs[32];
+    int n_envs = 0;
+    if (use_list) {
+        for (int i = 0; i < array_len(names) && n_envs < 32; i++)
+            envs[n_envs++] = environment_name(array_at(names, i), DEFAULT_ENVIRONMENT);
+    } else {
+        envs[n_envs++] = environment_name(AT(sd, 0x60, Il2CppString *), DEFAULT_ENVIRONMENT);
+        envs[n_envs++] = environment_name(AT(sd, 0x68, Il2CppString *), DEFAULT_ALL_DIRECTIONS_ENVIRONMENT);
+    }
+
+    Il2CppArray *sets = AT(sd, 0x80, Il2CppArray *);
+    for (int i = 0; i < array_len(sets); i++) {
+        void *set = array_at(sets, i);
+        Il2CppString *ch_name = AT(set, 0x10, Il2CppString *);
+        Il2CppArray *diffs = AT(set, 0x18, Il2CppArray *);
+        void *ch = characteristic(ch_name);
+        if (!ch) {
+            note_skipped(p, ch_name, array_len(diffs));
+            continue;
+        }
+        for (int j = 0; j < array_len(diffs); j++) {
+            void *d = array_at(diffs, j);
+            int difficulty = difficulty_from_name(AT(d, 0x10, Il2CppString *));
+            if (difficulty < 0)
+                continue;
+            int env_idx = use_list ? AT(d, 0x34, int32_t) : AT(ch, 0x44, uint8_t) ? 1 : 0; // containsRotationEvents
+            Il2CppString *env = env_idx >= 0 && env_idx < n_envs ? envs[env_idx]
+                                                                  : environment_name(NULL, DEFAULT_ENVIRONMENT);
+            add_basic_data(p, ch, difficulty, AT(d, 0x28, float), AT(d, 0x2C, float), env, none, none);
+        }
+    }
+}
+
+// Distinct non-empty strings of `from`, appended to `list` (PC uses a HashSet<string>).
+static int add_distinct(Il2CppString **list, int n, int cap, Il2CppArray *from)
+{
+    for (int i = 0; i < array_len(from) && n < cap; i++) {
+        Il2CppString *s = array_at(from, i);
+        if (!s || il2cpp.string_length(s) == 0)
+            continue;
+        int dup = 0;
+        for (int k = 0; k < n && !dup; k++)
+            dup = same_string(list[k], s);
+        if (!dup)
+            list[n++] = s;
+    }
+    return n;
+}
+
+// Info.dat 4.x (BeatmapLevelSaveData), as PC CreateBeatmapLevelFromV4.
+static void read_v4(LevelParts *p, void *sd)
+{
+    p->song_name = AT(sd, 0x18, Il2CppString *);     // song.title
+    p->song_sub_name = AT(sd, 0x20, Il2CppString *); // song.subTitle
+    p->song_author = AT(sd, 0x28, Il2CppString *);   // song.author
+    p->song_duration = AT(sd, 0x38, float);          // audio.songDuration
+    p->bpm = AT(sd, 0x48, float);
+    float lufs = AT(sd, 0x4C, float);
+    p->lufs = lufs != 0.0f ? lufs : -6.0f;
+    p->preview_start = AT(sd, 0x50, float);
+    p->preview_duration = AT(sd, 0x54, float);
+    p->preview_file = AT(sd, 0x58, Il2CppString *); // songPreviewFilename
+    p->cover_file = AT(sd, 0x60, Il2CppString *);
+
+    Il2CppArray *names = AT(sd, 0x68, Il2CppArray *);
+    Il2CppString *envs[32];
+    int n_envs = 0;
+    for (int i = 0; i < array_len(names) && n_envs < 32; i++)
+        envs[n_envs++] = environment_name(array_at(names, i), DEFAULT_ENVIRONMENT);
+
+    Il2CppString *all_mappers[64], *all_lighters[64];
+    int n_mappers = 0, n_lighters = 0;
+    Il2CppArray *diffs = AT(sd, 0x78, Il2CppArray *);
+    for (int i = 0; i < array_len(diffs); i++) {
+        void *d = array_at(diffs, i);
+        Il2CppString *ch_name = AT(d, 0x10, Il2CppString *);
+        void *ch = characteristic(ch_name);
+        if (!ch) {
+            note_skipped(p, ch_name, 1);
+            continue;
+        }
+        int difficulty = difficulty_from_name(AT(d, 0x18, Il2CppString *));
+        if (difficulty < 0)
+            continue;
+        Il2CppArray *d_mappers = AT(d, 0x20, Il2CppArray *), *d_lighters = AT(d, 0x28, Il2CppArray *); // beatmapAuthors
+        Il2CppString *mappers[32], *lighters[32];
+        int nm = add_distinct(mappers, 0, 32, d_mappers), nl = add_distinct(lighters, 0, 32, d_lighters);
+        n_mappers = add_distinct(all_mappers, n_mappers, 64, d_mappers);
+        n_lighters = add_distinct(all_lighters, n_lighters, 64, d_lighters);
+        int env_idx = AT(d, 0x30, int32_t);
+        Il2CppString *env = env_idx >= 0 && env_idx < n_envs ? envs[env_idx]
+                                                              : environment_name(NULL, DEFAULT_ENVIRONMENT);
+        add_basic_data(p, ch, difficulty, AT(d, 0x38, float), AT(d, 0x3C, float), env, string_array(mappers, nm),
+                       string_array(lighters, nl));
+    }
+    p->mappers = string_array(all_mappers, n_mappers);
+    p->lighters = string_array(all_lighters, n_lighters);
+}
+
+// One map -> BeatmapLevel, or NULL (logged). PC CustomLevelLoader.LoadBeatmapLevelAsync.
+static void *build_level(const LibraryMap *map)
+{
+    LevelParts p;
+    memset(&p, 0, sizeof(p));
+    Il2CppString *json = keep(str(map->info));
+    int v4 = map->version_major >= 4;
+    void *sd;
+    if (!v4) {
+        void *args[1] = {json};
+        sd = keep(call("StandardLevelInfoSaveData.DeserializeFromJSONString", R.deserialize_v2, NULL, args));
+    } else {
+        void *args[3] = {json, bridge_type_object(R.v4_save_data), R.json_settings};
+        sd = keep(call("JsonConvert.DeserializeObject", R.deserialize_object, NULL, args));
+    }
+    if (!sd) {
+        LOG("levels: skipped %s: Info.dat %s can't be read", map->folder,
+            map->version_major < 0 ? "(no version)" : v4 ? "4.x" : "2.x");
+        return NULL;
+    }
+
+    // CheckIfAudioExists
+    char song[512], path[1024];
+    utf8(v4 ? AT(sd, 0x30, Il2CppString *) : AT(sd, 0x50, Il2CppString *), song, sizeof(song));
+    snprintf(path, sizeof(path), "%s/%s/%s", CM_LEVELS_DIR, map->folder, song);
+    if (!song[0] || !fs_is_file(path)) {
+        LOG("levels: skipped %s: song file '%s' missing", map->folder, song);
+        return NULL;
+    }
+
+    if (v4) {
+        void *args[1] = {sd};
+        call("MigrateBeatmapLevelSaveData", R.migrate_v4, NULL, args);
+    }
+    p.dict = keep(new_object(R.basic_data_dict, 0, NULL));
+    if (!p.dict)
+        return NULL;
+    if (v4)
+        read_v4(&p, sd);
+    else
+        read_v2(&p, sd);
+    if (p.difficulties == 0) {
+        LOG("levels: skipped %s: no difficulty the game can play (%s)", map->folder,
+            p.skipped[0] ? p.skipped : "none listed");
+        return NULL;
+    }
+
+    // Cover and preview audio as file:/// URIs: the constructor joins rootPath + "/" + file.
+    char root[1024], root_uri[2048];
+    snprintf(root, sizeof(root), "%s/%s", CM_LEVELS_DIR, map->folder);
+    memcpy(root_uri, "file://", 7);
+    uri_escape(root, root_uri + 7, sizeof(root_uri) - 7);
+    void *preview_args[5] = {g_sprite_loader, g_audio_loader, str(root_uri), escaped(p.cover_file),
+                             escaped(p.preview_file)};
+    void *preview = keep(new_object(R.preview, 5, preview_args));
+    if (!preview)
+        return NULL;
+
+    int32_t version = -1, content_rating = 1; // PlayerSensitivityFlag.Safe
+    uint8_t has_precalculated_data = 0;       // as PC: the detail view works out duration and counts
+    void *args[17] = {&version, &has_precalculated_data, str(map->level_id), p.song_name, p.song_sub_name,
+                      p.song_author, p.mappers, p.lighters, &p.bpm, &p.lufs, &p.song_time_offset, &p.preview_start,
+                      &p.preview_duration, &p.song_duration, &content_rating, preview, p.dict};
+    void *level = new_object(R.level, 17, args);
+    if (level) {
+        char name[160], author[160];
+        LOG("levels: %s: %s '%s' by '%s', %d difficulties, Info.dat %s%s%s", map->folder, map->level_id,
+            utf8(p.song_name, name, sizeof(name)), utf8(p.song_author, author, sizeof(author)), p.difficulties,
+            v4 ? "4.x" : "2.x", p.skipped[0] ? ", skipped " : "", p.skipped);
+    }
+    return level;
+}
+
+// --- The pack ----------------------------------------------------------------------------------------------------
+
+static void *g_pack;          // BeatmapLevelPack, rooted by g_pack_root
+static uint32_t g_pack_root;
+static int g_pack_tried;
+
+static void *build_pack(void *levels_model)
+{
+    const Library *lib = library_wait(LIBRARY_WAIT_MS);
+    if (!lib) {
+        LOG("levels: the library scan didn't finish within %d s, no custom levels", LIBRARY_WAIT_MS / 1000);
+        return NULL;
+    }
+    if (lib->count == 0 || !resolve())
+        return NULL;
+    if (!g_characteristics || !g_environments) {
+        LOG("levels: no %s yet, can't build levels",
+            !g_characteristics ? "BeatmapCharacteristicCollection" : "EnvironmentsListModel");
+        return NULL;
+    }
+    void *loader = AT(levels_model, 0x28, void *); // BeatmapLevelsModel.levelLoader (BeatmapLevelLoader)
+    g_audio_loader = loader ? AT(loader, 0x30, void *) : NULL; // BeatmapLevelLoader._audioClipAsyncLoader
+    if (!g_audio_loader || !g_sprite_loader)
+        LOG("levels: warning: no %s, previews won't load", !g_audio_loader ? "AudioClipAsyncLoader" : "SpriteAsyncLoader");
+
+    uint64_t t0 = sceKernelGetProcessTime();
+    Il2CppArray *all = il2cpp.array_new(R.level, (uintptr_t)lib->count);
+    uint32_t all_root = il2cpp.gchandle_new((Il2CppObject *)all, false);
+    int n = 0;
+    for (int i = 0; i < lib->count; i++) {
+        void *level = build_level(&lib->maps[i]);
+        if (level)
+            bridge_array_set_ref(all, (uintptr_t)n++, level);
+        release_kept();
+    }
+    Il2CppArray *levels = il2cpp.array_new(R.level, (uintptr_t)n);
+    for (int i = 0; i < n; i++)
+        bridge_array_set_ref(levels, (uintptr_t)i, array_at(all, i));
+    il2cpp.gchandle_free(all_root);
+    if (n == 0) {
+        LOG("levels: no level could be built from %d maps", lib->count);
+        return NULL;
+    }
+
+    int32_t buy_option = 0, content_rating = 1; // PackBuyOption.Default, PlayerSensitivityFlag.Safe
+    void *args[8] = {str(PACK_ID), str(PACK_NAME), str(PACK_NAME), NULL, NULL, &buy_option, levels, &content_rating};
+    void *pack = new_object(R.pack, 8, args);
+    if (!pack)
+        return NULL;
+    g_pack_root = il2cpp.gchandle_new(pack, false);
+    LOG("levels: pack %s: %d levels from %d maps, built in %u ms", PACK_ID, n, lib->count,
+        (unsigned)((sceKernelGetProcessTime() - t0) / 1000));
+    return pack;
+}
+
+// --- H2: BeatmapLevelsModel.LoadAllBeatmapLevelPacks, post ---------------------------------------------------
+// Adds the pack to the loaded (+0x50) and existing (+0x58) repositories, as PC does with its custom repository,
+// and makes its levels and the pack always owned (BeatmapLevelsEntitlementModel +0x18 / +0x20), as PC's
+// "custom_level_" checks did.
+
+static void add_to_repository(void *model, int off)
+{
+    void *repo = AT(model, off, void *);
+    Il2CppArray *old = repo ? AT(repo, 0x10, Il2CppArray *) : NULL; // _beatmapLevelPacks
+    int n = array_len(old);
+    Il2CppArray *packs = il2cpp.array_new(R.pack, (uintptr_t)n + 1);
+    for (int i = 0; i < n; i++)
+        bridge_array_set_ref(packs, (uintptr_t)i, array_at(old, i));
+    bridge_array_set_ref(packs, (uintptr_t)n, g_pack);
+    void *args[1] = {packs};
+    void *new_repo = new_object(R.repository, 1, args);
+    if (new_repo)
+        set_ref(model, off, new_repo);
+}
+
+static void hash_set_add(void *set, Il2CppString *s)
+{
+    static const MethodInfo *add;
+    if (!add)
+        add = method_of(bridge_object_class(set), "Add", 1);
+    void *args[1] = {s};
+    call("HashSet<string>.Add", add, set, args);
+}
+
+static void make_owned(void *model)
+{
+    void *entitlements = AT(model, 0x48, void *);
+    void *level_ids = entitlements ? AT(entitlements, 0x18, void *) : NULL;
+    void *pack_ids = entitlements ? AT(entitlements, 0x20, void *) : NULL;
+    if (!level_ids || !pack_ids) {
+        LOG("levels: no entitlement sets on BeatmapLevelsModel");
+        return;
+    }
+    Il2CppArray *levels = AT(g_pack, 0x40, Il2CppArray *); // BeatmapLevelPack._beatmapLevels
+    for (int i = 0; i < array_len(levels); i++)
+        hash_set_add(level_ids, AT(array_at(levels, i), 0x18, Il2CppString *)); // BeatmapLevel.levelID
+    hash_set_add(pack_ids, AT(g_pack, 0x10, Il2CppString *));                 // BeatmapLevelPack.packID
+}
+
+static method0_fn orig_load_all_packs;
+
+static void hook_load_all_packs(void *self, const MethodInfo *mi)
+{
+    orig_load_all_packs(self, mi);
+    if (!g_pack_tried) {
+        g_pack_tried = 1;
+        g_pack = build_pack(self);
+    }
+    if (!g_pack)
+        return;
+    add_to_repository(self, 0x50); // _allLoadedBeatmapLevelsRepository
+    add_to_repository(self, 0x58); // _allExistingBeatmapLevelsRepository
+    make_owned(self);
+    LOG("levels: BeatmapLevelsModel %p: pack added", self);
+}
+
+// --- H3: LevelFilteringNavigationController.SetupBeatmapLevelPacks, post -----------------------------------------
+// What the stubbed UpdateCustomSongs would have done: the Custom Songs list (+0x158), all packs (+0x168) and the
+// search view's packs. With +0x158 set, the stub never runs.
+
+static method0_fn orig_setup_packs;
+
+static void hook_setup_packs(void *self, const MethodInfo *mi)
+{
+    orig_setup_packs(self, mi);
+    if (!g_pack || !AT(self, 0x119, uint8_t)) // _enableCustomLevels
+        return;
+    Il2CppArray *custom = il2cpp.array_new(R.pack, 1);
+    bridge_array_set_ref(custom, 0, g_pack);
+    set_ref(self, 0x158, custom); // _customLevelPacks
+    Il2CppArray *ost = AT(self, 0x148, Il2CppArray *), *music = AT(self, 0x150, Il2CppArray *);
+    int n_ost = array_len(ost), n_music = array_len(music), k = 0;
+    Il2CppArray *all = il2cpp.array_new(R.pack, (uintptr_t)(n_ost + n_music + 1));
+    for (int i = 0; i < n_ost; i++)
+        bridge_array_set_ref(all, (uintptr_t)k++, array_at(ost, i));
+    for (int i = 0; i < n_music; i++)
+        bridge_array_set_ref(all, (uintptr_t)k++, array_at(music, i));
+    bridge_array_set_ref(all, (uintptr_t)k, g_pack);
+    set_ref(self, 0x168, all); // _allBeatmapLevelPacks
+    void *search = AT(self, 0xC8, void *); // _levelSearchViewController
+    if (search)
+        set_ref(search, 0x150, all); // LevelSearchViewController._beatmapLevelPacks
+}
 
 // --- H1: Custom Songs setting -------------------------------------------------------------------------------
 // CustomLevelsSettingsAsyncInstaller.InstallBindings binds `new CustomLevelsSettings(_customLevelsEnabled)`
@@ -44,6 +691,16 @@ int levels_install_hooks(void)
     int failed = 0;
     failed += hook_method("", "CustomLevelsSettingsAsyncInstaller", "InstallBindings", 0, (void *)hook_install_bindings,
                           (void **)&orig_install_bindings);
+    failed += hook_method("", "BeatmapCharacteristicCollection", ".ctor", 2, (void *)hook_characteristics_ctor,
+                          (void **)&orig_characteristics_ctor);
+    failed += hook_method("", "EnvironmentsListModel", ".ctor", 1, (void *)hook_environments_ctor,
+                          (void **)&orig_environments_ctor);
+    failed += hook_method("", "SpriteAsyncLoader", ".ctor", 3, (void *)hook_sprite_loader_ctor,
+                          (void **)&orig_sprite_loader_ctor);
+    failed += hook_method("", "BeatmapLevelsModel", "LoadAllBeatmapLevelPacks", 0, (void *)hook_load_all_packs,
+                          (void **)&orig_load_all_packs);
+    failed += hook_method("", "LevelFilteringNavigationController", "SetupBeatmapLevelPacks", 0,
+                          (void *)hook_setup_packs, (void **)&orig_setup_packs);
     LOG("level hooks installed, %d failed", failed);
     return failed;
 }
