@@ -47,7 +47,72 @@ static OrbisPthreadMutex g_hash_lock;
 static char (*g_hashes)[41]; // sorted, upper case
 static int g_hash_count;
 
-void api_init(void) { scePthreadMutexInit(&g_hash_lock, NULL, "custommaps_hashes"); }
+// --- Capabilities ------------------------------------------------------------------------------------------
+
+#define MAX_CAPABILITIES 32
+
+static OrbisPthreadMutex g_capability_lock;
+static char g_capabilities[MAX_CAPABILITIES][64];
+static int g_capability_count;
+
+void api_init(void)
+{
+    scePthreadMutexInit(&g_hash_lock, NULL, "custommaps_hashes");
+    scePthreadMutexInit(&g_capability_lock, NULL, "custommaps_capabilities");
+}
+
+static int find_capability(const char *name)
+{
+    for (int i = 0; i < g_capability_count; i++)
+        if (strcmp(g_capabilities[i], name) == 0)
+            return i;
+    return -1;
+}
+
+int custommaps_register_capability(const char *name)
+{
+    if (!name || !name[0] || strlen(name) >= sizeof(g_capabilities[0]))
+        return -1;
+    int rc = 0, added = 0;
+    scePthreadMutexLock(&g_capability_lock);
+    if (find_capability(name) < 0) {
+        if (g_capability_count < MAX_CAPABILITIES) {
+            snprintf(g_capabilities[g_capability_count++], sizeof(g_capabilities[0]), "%s", name);
+            added = 1;
+        } else {
+            rc = -1;
+        }
+    }
+    scePthreadMutexUnlock(&g_capability_lock);
+    if (added)
+        LOG("api: capability registered: %s", name);
+    return rc;
+}
+
+int custommaps_unregister_capability(const char *name)
+{
+    if (!name)
+        return -1;
+    scePthreadMutexLock(&g_capability_lock);
+    int i = find_capability(name);
+    if (i >= 0) {
+        g_capability_count--;
+        if (i != g_capability_count)
+            memcpy(g_capabilities[i], g_capabilities[g_capability_count], sizeof(g_capabilities[0]));
+    }
+    scePthreadMutexUnlock(&g_capability_lock);
+    if (i >= 0)
+        LOG("api: capability unregistered: %s", name);
+    return i >= 0 ? 0 : -1;
+}
+
+int api_has_capability(const char *name)
+{
+    scePthreadMutexLock(&g_capability_lock);
+    int found = name && find_capability(name) >= 0;
+    scePthreadMutexUnlock(&g_capability_lock);
+    return found;
+}
 
 static int compare_hash(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
 

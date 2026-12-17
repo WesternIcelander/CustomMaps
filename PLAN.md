@@ -155,6 +155,11 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
    and beatmaps, v4 color scheme) and Working for the Weekend on 90 Degree. Info.dat color schemes are mapped per
    difficulty (v2 `_colorSchemes` / v4 `colorSchemes` with HTML colors); I Know You Want Me plays in its purple and
    yellow scheme.
+    - **Walls are not merged** (2026-12-17, reported by the Chroma session; `src/gameplay.c`). PC merges obstacles
+      only for built-in levels with screen displacement effects off; PS4 2.04's `IsObstaclesMergingNeeded` dropped
+      the custom_level_ check (0x960E30), and on PS4 the merge runs by default, so every custom map was affected.
+      A hook on `BeatmapDataTransformHelper.CreateTransformedBeatmapData` (the merge's only caller) notes custom
+      levels, and `BeatmapDataObstaclesMergingTransform.CreateTransformedData` returns its input for them.
 8. ✅ **Lawless and Lightshow** (decision 9). Done 2026-12-17. The `BeatmapCharacteristicCollection` constructor hook
    adds two `BeatmapCharacteristicSO`s made with `ScriptableObject.CreateInstance` (serialized names `Lawless` /
    `Lightshow`, sorting order 101 / 100 as in SongCore, no rotation, `HideFlags.DontUnloadUnusedAsset`) to its name
@@ -227,6 +232,8 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
       turn the check off). They are prx exports; `custommaps_find(symbol)` finds them through the kernel's full
       module list (`dynlib_get_list`, syscall 592; `sceKernelGetModuleList` lists only the game's modules) and
       `sceKernelDlsym`. At startup CustomMaps looks itself up that way and logs "exports: found by name".
+    - `custommaps_unregister_capability` (Chroma's request, for its "Disable Chroma Events" setting as on PC). The
+      capability list lives in `src/api.c` behind a mutex (registering wasn't thread-safe before).
     - Not built: a panel listing a difficulty's requirements and suggestions (`_suggestions` never block).
     - In the library: Noodle Extensions 80 maps, Chroma 28 (350 more only suggest it), Mapping Extensions 13, Vivify
       10, Cinema 2.

@@ -1507,32 +1507,7 @@ static void hook_tick(void *self, const MethodInfo *mi)
 // null read). Such a difficulty gets a one-button dialog instead, unless a plugin turned the check off
 // (custommaps_set_off_grid_check). Arc and chain tails off the grid play fine (Accelerate Lawless, Inertia).
 
-#define MAX_CAPABILITIES 32
-static char g_capabilities[MAX_CAPABILITIES][64];
-static volatile int g_capability_count;
-
-int custommaps_register_capability(const char *name)
-{
-    if (!name || !name[0] || strlen(name) >= sizeof(g_capabilities[0]))
-        return -1;
-    for (int i = 0; i < g_capability_count; i++)
-        if (strcmp(g_capabilities[i], name) == 0)
-            return 0;
-    if (g_capability_count >= MAX_CAPABILITIES)
-        return -1;
-    snprintf(g_capabilities[g_capability_count], sizeof(g_capabilities[0]), "%s", name);
-    g_capability_count++;
-    LOG("levels: capability registered: %s", name);
-    return 0;
-}
-
-static int has_capability(const char *name)
-{
-    for (int i = 0; i < g_capability_count; i++)
-        if (strcmp(g_capabilities[i], name) == 0)
-            return 1;
-    return 0;
-}
+static int has_capability(const char *name) { return api_has_capability(name); }
 
 static volatile int g_off_grid_check = 1;
 
@@ -1951,6 +1926,13 @@ static void check_exports(void)
         strcmp(hex, "A9993E364706816ABA3E25717850C26C9CD0D89D") == 0 ? "ok" : hex,
         id && id->type == CM_JSON_STRING ? id->str : "missing", err);
     free_json(j);
+    custommaps_register_capability_fn reg = (custommaps_register_capability_fn)custommaps_find("custommaps_register_capability");
+    custommaps_unregister_capability_fn unreg =
+        (custommaps_unregister_capability_fn)custommaps_find("custommaps_unregister_capability");
+    int r1 = reg ? reg("CustomMaps self-test") : -9, had = has_capability("CustomMaps self-test");
+    int r2 = unreg ? unreg("CustomMaps self-test") : -9, r3 = unreg ? unreg("CustomMaps self-test") : -9;
+    LOG("levels: exports: capability register %d, has %d, unregister %d, again %d, has %d", r1, had, r2, r3,
+        has_capability("CustomMaps self-test"));
 }
 
 int levels_install_hooks(void)

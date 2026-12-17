@@ -13,6 +13,7 @@
 #include "log.h"
 #include "levels.h"
 #include "modmenu.h"
+#include "gameplay.h"
 #include "api.h"
 #include "probe.h"
 #include "library.h"
@@ -34,7 +35,7 @@ static volatile int g_hooks_failed = -1;
 // Runs on the game's main thread right after il2cpp_init returns, before any managed code.
 static void on_runtime_ready(void)
 {
-    g_hooks_failed = levels_install_hooks() + modmenu_install_hooks() + probe_install_hooks();
+    g_hooks_failed = levels_install_hooks() + modmenu_install_hooks() + gameplay_install_hooks() + probe_install_hooks();
 }
 
 // Name lookup vs the offline dump, for every game method the loader relies on.

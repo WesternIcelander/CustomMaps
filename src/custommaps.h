@@ -30,9 +30,15 @@ typedef int (*custommaps_request_reload_fn)(void);
 
 // Registers a capability: something a map can require in its difficulty's _requirements, named exactly as on PC
 // (SongCore Collections.RegisterCapability), e.g. "Chroma". A difficulty that requires a capability nobody
-// registered asks before it plays ("Play anyway" / "Cancel"). Returns 0 on success.
+// registered asks before it plays ("Play anyway" / "Cancel"). Any thread; at most 32. Returns 0 on success
+// (registering one twice is fine).
 int custommaps_register_capability(const char *name);
 typedef int (*custommaps_register_capability_fn)(const char *name);
+
+// Takes a capability back (e.g. Chroma's "Disable Chroma Events" setting, as on PC): maps that require it ask again
+// before they play. Any thread. Returns 0 if it was registered, -1 if not.
+int custommaps_unregister_capability(const char *name);
+typedef int (*custommaps_unregister_capability_fn)(const char *name);
 
 // The off-grid check: notes and bombs (and arc/chain heads) outside the 4x3 grid crash the PS4 game while the level
 // loads, so CustomMaps refuses to start such a difficulty (Noodle Extensions / Mapping Extensions maps). A plugin that
