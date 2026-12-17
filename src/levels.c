@@ -18,6 +18,7 @@
 #include "bridge/il2cpp_bridge.h"
 #include "characteristic_icons.h"
 #include "fsys.h"
+#include "custommaps.h"
 #include "json.h"
 #include "library.h"
 #include "log.h"
@@ -1480,6 +1481,404 @@ static void hook_tick(void *self, const MethodInfo *mi)
         g_reload_wanted = 0;
 }
 
+// --- Suggested and required mods (SongCore ProcessBeatmapRequirements) -------------------------------------------
+// A difficulty lists the mods it needs in _customData._requirements (v4: customData.requirements). Mods say they're
+// there with custommaps_register_capability (custommaps.h; no plugin can reach it yet); names match exactly, as in
+// SongCore. When Play (or
+// Practice's Play) is pressed on a difficulty whose required mods aren't all registered, the game's own dialog (the
+// one it uses for the 360° notice, StartLevelOrShow360Prompt) asks first: Play anyway starts the level, Cancel
+// closes the dialog. Suggestions never ask.
+//
+// Before that, the off-grid check: a difficulty whose notes or bombs (or arc/chain heads) lie outside the 4x3 grid
+// crashes the game while the level loads (seen with Mope Mope, a Noodle Extensions map: IL2CPP threadpool worker,
+// null read). Such a difficulty gets a one-button dialog instead, unless a plugin turned the check off
+// (custommaps_set_off_grid_check). Arc and chain tails off the grid play fine (Accelerate Lawless, Inertia).
+
+#define MAX_CAPABILITIES 32
+static char g_capabilities[MAX_CAPABILITIES][64];
+static volatile int g_capability_count;
+
+int custommaps_register_capability(const char *name)
+{
+    if (!name || !name[0] || strlen(name) >= sizeof(g_capabilities[0]))
+        return -1;
+    for (int i = 0; i < g_capability_count; i++)
+        if (strcmp(g_capabilities[i], name) == 0)
+            return 0;
+    if (g_capability_count >= MAX_CAPABILITIES)
+        return -1;
+    snprintf(g_capabilities[g_capability_count], sizeof(g_capabilities[0]), "%s", name);
+    g_capability_count++;
+    LOG("levels: capability registered: %s", name);
+    return 0;
+}
+
+static int has_capability(const char *name)
+{
+    for (int i = 0; i < g_capability_count; i++)
+        if (strcmp(g_capabilities[i], name) == 0)
+            return 1;
+    return 0;
+}
+
+static volatile int g_off_grid_check = 1;
+
+int custommaps_set_off_grid_check(int enabled)
+{
+    int was = g_off_grid_check;
+    g_off_grid_check = enabled ? 1 : 0;
+    if (was != g_off_grid_check)
+        LOG("levels: off-grid check turned %s by another plugin", enabled ? "on" : "off");
+    return was;
+}
+
+static int json_str_is(const JsonNode *obj, const char *key, const char *value)
+{
+    const char *s = json_get_str(obj, key);
+    return s && strcmp(s, value) == 0;
+}
+
+static const char *k_difficulty_names[] = {"Easy", "Normal", "Hard", "Expert", "ExpertPlus"};
+
+// The Info.dat entry of a difficulty (v2 _difficultyBeatmaps[] item, v4 difficultyBeatmaps[] item), or NULL.
+static const JsonNode *find_difficulty(const JsonNode *root, int v4, const char *characteristic, int difficulty)
+{
+    if (!root || difficulty < 0 || difficulty > 4)
+        return NULL;
+    const char *name = k_difficulty_names[difficulty];
+    if (v4) {
+        for (const JsonNode *d = json_at(json_get(root, "difficultyBeatmaps"), 0); d; d = d->next)
+            if (json_str_is(d, "characteristic", characteristic) && json_str_is(d, "difficulty", name))
+                return d;
+        return NULL;
+    }
+    for (const JsonNode *s = json_at(json_get(root, "_difficultyBeatmapSets"), 0); s; s = s->next) {
+        if (!json_str_is(s, "_beatmapCharacteristicName", characteristic))
+            continue;
+        for (const JsonNode *d = json_at(json_get(s, "_difficultyBeatmaps"), 0); d; d = d->next)
+            if (json_str_is(d, "_difficulty", name))
+                return d;
+    }
+    return NULL;
+}
+
+// The required mods in a difficulty entry that nobody registered, as "A, B" into out. Returns how many.
+static int missing_requirements(const JsonNode *entry, int v4, char *out, size_t cap)
+{
+    out[0] = 0;
+    const JsonNode *list = json_get(json_get(entry, v4 ? "customData" : "_customData"), v4 ? "requirements" : "_requirements");
+    int n = 0;
+    for (const JsonNode *r = json_at(list, 0); r; r = r->next) {
+        if (r->type != JSON_STRING || has_capability(r->str))
+            continue;
+        size_t len = strlen(out);
+        snprintf(out + len, cap - len, "%s%s", n++ ? ", " : "", r->str);
+    }
+    return n;
+}
+
+// Streaming scan of a beatmap file (v2, v3 or v4) for notes and bombs, and arc/chain heads, outside the 4x3 grid.
+// A JSON tree of a big Noodle map needs tens of MB, more than the plugin heap has, so this reads the text once and
+// only looks at the members of objects directly inside the root's note arrays.
+typedef struct {
+    const char *p, *end;
+} Scan;
+
+static void scan_ws(Scan *s)
+{
+    while (s->p < s->end && (*s->p == ' ' || *s->p == '\t' || *s->p == '\n' || *s->p == '\r'))
+        s->p++;
+}
+
+// Skips a string at s->p (on its opening quote), copying up to cap-1 bytes of it (escapes kept raw) into out.
+static int scan_string(Scan *s, char *out, size_t cap)
+{
+    size_t n = 0;
+    s->p++;
+    while (s->p < s->end && *s->p != '"') {
+        if (*s->p == '\\' && s->p + 1 < s->end)
+            s->p++;
+        if (n + 1 < cap)
+            out[n++] = *s->p;
+        s->p++;
+    }
+    if (cap)
+        out[n] = 0;
+    if (s->p >= s->end)
+        return -1;
+    s->p++;
+    return 0;
+}
+
+static int is_note_array(const char *key)
+{
+    static const char *keys[] = {"_notes", "colorNotes", "bombNotes", "sliders", "burstSliders",
+                                 "colorNotesData", "bombNotesData", "arcsData", "chainsData"};
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
+        if (strcmp(key, keys[i]) == 0)
+            return 1;
+    return 0;
+}
+
+static int scan_off_grid(const char *text, size_t len)
+{
+    Scan s = {text, text + len};
+    if (len >= 3 && (unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
+        s.p += 3;
+    char stack[64];      // '{' or '[' per open container
+    int depth = 0, in_notes = 0, count = 0, has_x = 0, has_y = 0;
+    double x = 0, y = 0;
+    char key[32] = "", root_key[32] = "";
+    while (1) {
+        scan_ws(&s);
+        if (s.p >= s.end)
+            return depth == 0 ? count : -1;
+        char c = *s.p;
+        if (c == '{' || c == '[') {
+            if (depth >= (int)sizeof(stack))
+                return -1;
+            if (depth == 1 && c == '[')
+                in_notes = is_note_array(root_key);
+            if (depth == 2 && c == '{')
+                has_x = has_y = 0;
+            stack[depth++] = c;
+            key[0] = 0;
+            s.p++;
+        } else if (c == '}' || c == ']') {
+            if (depth == 0)
+                return -1;
+            depth--;
+            if (depth == 2 && c == '}' && in_notes && has_x && has_y && (x < 0 || x > 3 || y < 0 || y > 2))
+                count++;
+            if (depth == 1)
+                in_notes = 0;
+            s.p++;
+        } else if (c == ',' || c == ':') {
+            s.p++;
+        } else if (c == '"') {
+            char str[32];
+            if (scan_string(&s, str, sizeof(str)) != 0)
+                return -1;
+            scan_ws(&s);
+            if (s.p < s.end && *s.p == ':' && depth > 0 && stack[depth - 1] == '{') {
+                snprintf(key, sizeof(key), "%s", str);
+                if (depth == 1)
+                    snprintf(root_key, sizeof(root_key), "%s", str);
+            }
+        } else {
+            char *after;
+            double v = strtod(s.p, &after);
+            if (after == s.p) {               // true, false, null
+                while (s.p < s.end && *s.p >= 'a' && *s.p <= 'z')
+                    s.p++;
+                if (after == s.p)
+                    return -1;
+                continue;
+            }
+            if (after > s.end)
+                return -1;
+            s.p = after;
+            if (depth == 3 && in_notes) {
+                if (!strcmp(key, "_lineIndex") || !strcmp(key, "x"))
+                    x = v, has_x = 1;
+                else if (!strcmp(key, "_lineLayer") || !strcmp(key, "y"))
+                    y = v, has_y = 1;
+            }
+        }
+    }
+}
+
+// Off-grid notes in a beatmap file, or -1 if it can't be read or parsed.
+static int beatmap_off_grid(const char *path)
+{
+    char *text = NULL;
+    size_t len = 0;
+    if (fs_read_file(path, &text, &len) != 0)
+        return -1;
+    int n = scan_off_grid(text, len);
+    free(text);
+    return n;
+}
+
+typedef void (*start_prompt_fn)(void *self, void *before_scene_switch, uint8_t practice, const MethodInfo *mi);
+typedef void (*prompt_answer_fn)(void *closure, int32_t button, const MethodInfo *mi);
+static start_prompt_fn orig_start_prompt;
+static prompt_answer_fn orig_prompt_answer;
+
+static struct {
+    Il2CppClass *closure;  // SinglePlayerLevelSelectionFlowCoordinator.<>c__DisplayClass39_0
+    Il2CppClass *action;   // Action<int>
+    const MethodInfo *answer, *get_key, *init, *init1, *present, *dismiss, *start_level;
+    int tried, ok;
+} Q;
+
+static Il2CppClass *find_class_any(const char *name)
+{
+    static const char *spaces[] = {"", "HMUI"};
+    for (int i = 0; i < 2; i++) {
+        size_t count = 0;
+        const Il2CppAssembly **assemblies = il2cpp.domain_get_assemblies(il2cpp.domain_get(), &count);
+        for (size_t a = 0; a < count; a++) {
+            Il2CppClass *k = il2cpp.class_from_name(il2cpp.assembly_get_image(assemblies[a]), spaces[i], name);
+            if (k)
+                return k;
+        }
+    }
+    LOG("levels: class %s not found", name);
+    return NULL;
+}
+
+static int resolve_prompt(void)
+{
+    if (Q.tried)
+        return Q.ok;
+    Q.tried = 1;
+    Q.closure = find_class_any("SinglePlayerLevelSelectionFlowCoordinator/<>c__DisplayClass39_0");
+    Il2CppClass *dialog = find_class_any("SimpleDialogPromptViewController");
+    FieldInfo *f = dialog ? il2cpp.class_get_field_from_name(dialog, "_didFinishAction") : NULL;
+    Q.action = f ? il2cpp.class_from_type(il2cpp.field_get_type(f)) : NULL;
+    Il2CppClass *flow = find_class_any("FlowCoordinator");
+    Q.answer = Q.closure ? method_of(Q.closure, "<StartLevelOrShow360Prompt>b__0", 1) : NULL;
+    Q.get_key = method_of(find_class_any("LevelSelectionFlowCoordinator"), "get_selectedBeatmapKey", 0);
+    Q.init = method_of(dialog, "Init", 5);
+    Q.init1 = method_of(dialog, "Init", 4);
+    Q.present = method_of(flow, "PresentViewController", 4);
+    Q.dismiss = method_of(flow, "DismissViewController", 4);
+    Q.start_level = method_of(find_class_any("SinglePlayerLevelSelectionFlowCoordinator"), "StartLevel", 2);
+    Q.ok = Q.closure && Q.action && Q.answer && Q.get_key && Q.init && Q.init1 && Q.present && Q.dismiss && Q.start_level;
+    LOG("levels: requirement prompt %s", Q.ok ? "ready" : "unavailable (levels start without asking)");
+    return Q.ok;
+}
+
+static int g_prompt_answer_hooked; // without it, Cancel would start the level: no dialog then
+static void *g_prompt_closure; // the closure our dialog answers to, rooted by g_prompt_root
+static int g_prompt_blocks;    // the dialog only informs (off-grid): its one button closes it
+static uint32_t g_prompt_root;
+
+// Returns 1 if it showed the dialog (the level starts from its answer), 0 to start the level now.
+static int prompt_for_requirements(void *self, void *before_scene_switch, uint8_t practice)
+{
+    if (!g_lib || !g_prompt_answer_hooked || !resolve_prompt())
+        return 0;
+    Il2CppObject *boxed = call("get_selectedBeatmapKey", Q.get_key, self, NULL);
+    if (!boxed)
+        return 0;
+    struct { void *characteristic; int32_t difficulty; int32_t pad; Il2CppString *level_id; } key =
+        *(typeof(key) *)il2cpp.object_unbox(boxed);
+    const LibraryMap *map = key.characteristic ? map_for_level_id(key.level_id) : NULL;
+    char characteristic[64], missing[256], file[256] = "";
+    if (!map)
+        return 0;
+    utf8(AT(key.characteristic, 0x30, Il2CppString *), characteristic, sizeof(characteristic)); // _serializedName
+    int v4 = map->version_major >= 4, n_missing = 0, off_grid = 0;
+    Json json;
+    memset(&json, 0, sizeof(json));
+    const JsonNode *entry = find_difficulty(json_parse(&json, map->info, strlen(map->info)), v4, characteristic,
+                                            key.difficulty);
+    if (entry) {
+        n_missing = missing_requirements(entry, v4, missing, sizeof(missing));
+        const char *name = json_get_str(entry, v4 ? "beatmapDataFilename" : "_beatmapFilename");
+        snprintf(file, sizeof(file), "%s", name ? name : "");
+    }
+    json_free(&json);
+    if (g_off_grid_check && file[0]) {
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/%s/%s", CM_LEVELS_DIR, map->folder, file);
+        uint64_t t0 = sceKernelGetProcessTime();
+        off_grid = beatmap_off_grid(path);
+        if (off_grid != 0)
+            LOG("levels: %s %s: %d notes off the grid (%u ms)", map->folder, file, off_grid,
+                (unsigned)((sceKernelGetProcessTime() - t0) / 1000));
+        if (off_grid < 0)
+            off_grid = 0; // unreadable: the game's own loader reports it
+    }
+    if (!n_missing && !off_grid)
+        return 0;
+    void *dialog = AT(self, 0x110, void *); // _safeAreaFocusedSimpleDialogPromptViewController
+    if (!dialog)
+        return 0;
+
+    // The dialog's answer needs a managed Action<int>: we use the game's own closure type for its 360° prompt and
+    // a delegate to its answer method, which hook_prompt_answer takes over for our closures (it never runs the
+    // game's code for them).
+    void *closure = new_object(Q.closure, 0, NULL);
+    if (!closure)
+        return 0;
+    set_ref(closure, 0x10, self);                // <>4__this
+    set_ref(closure, 0x18, before_scene_switch); // beforeSceneSwitchCallback
+    AT(closure, 0x20, uint8_t) = practice;
+    intptr_t method = (intptr_t)Q.answer;
+    void *action_args[2] = {closure, &method};
+    void *action = new_object(Q.action, 2, action_args);
+    if (!action)
+        return 0;
+
+    char message[512];
+    if (off_grid) {
+        if (n_missing)
+            snprintf(message, sizeof(message),
+                     "This difficulty was made for %s and places notes outside the grid. The PS4 game can't load it "
+                     "and would crash.", missing);
+        else
+            snprintf(message, sizeof(message),
+                     "This difficulty places notes outside the grid. The PS4 game can't load it and would crash.");
+        void *init_args[4] = {str("Can't play this difficulty"), str(message), str("OK"), action};
+        call("SimpleDialogPromptViewController.Init", Q.init1, dialog, init_args);
+    } else {
+        snprintf(message, sizeof(message),
+                 "This difficulty requires %s, which %s not installed. It might not play correctly without it.",
+                 missing, strchr(missing, ',') ? "are" : "is");
+        void *init_args[5] = {str("Missing mod"), str(message), str("Play anyway"), str("Cancel"), action};
+        call("SimpleDialogPromptViewController.Init", Q.init, dialog, init_args);
+    }
+    if (g_err[0])
+        return 0;
+    if (g_prompt_root)
+        il2cpp.gchandle_free(g_prompt_root);
+    g_prompt_root = il2cpp.gchandle_new(closure, false);
+    g_prompt_closure = closure;
+    g_prompt_blocks = off_grid != 0;
+    int32_t horizontal = 0;
+    uint8_t immediately = 0;
+    void *present_args[4] = {dialog, NULL, &horizontal, &immediately};
+    call("FlowCoordinator.PresentViewController", Q.present, self, present_args);
+    if (off_grid)
+        LOG("levels: %s: not starting (notes off the grid)", map->folder);
+    else
+        LOG("levels: %s requires %s: asking before %s", map->folder, missing, practice ? "practice" : "play");
+    return 1;
+}
+
+static void hook_start_prompt(void *self, void *before_scene_switch, uint8_t practice, const MethodInfo *mi)
+{
+    if (!prompt_for_requirements(self, before_scene_switch, practice))
+        orig_start_prompt(self, before_scene_switch, practice, mi);
+}
+
+static void hook_prompt_answer(void *closure, int32_t button, const MethodInfo *mi)
+{
+    if (!closure || closure != g_prompt_closure) {
+        orig_prompt_answer(closure, button, mi); // the game's own 360° notice
+        return;
+    }
+    g_prompt_closure = NULL;
+    if (g_prompt_blocks)
+        button = 1; // OK on the off-grid notice: just close it
+    void *flow = AT(closure, 0x10, void *);
+    void *before_scene_switch = AT(closure, 0x18, void *);
+    uint8_t practice = AT(closure, 0x20, uint8_t);
+    int32_t horizontal = 0;
+    uint8_t immediately = button == 0; // starting: no animation, as the game's 360° prompt does at the scene switch
+    void *dismiss_args[4] = {AT(flow, 0x110, void *), &horizontal, NULL, &immediately};
+    LOG("levels: requirement prompt: %s", button == 0 ? "playing anyway" : g_prompt_blocks ? "closed" : "cancelled");
+    call("FlowCoordinator.DismissViewController", Q.dismiss, flow, dismiss_args);
+    if (button != 0)
+        return;
+    void *start_args[2] = {before_scene_switch, &practice};
+    call("SinglePlayerLevelSelectionFlowCoordinator.StartLevel", Q.start_level, flow, start_args);
+    LOG("levels: requirement prompt: level started");
+}
+
 // --- H1: Custom Songs setting -------------------------------------------------------------------------------
 // CustomLevelsSettingsAsyncInstaller.InstallBindings binds `new CustomLevelsSettings(_customLevelsEnabled)`
 // (constructor inlined). On PS4 the flag comes from AppStaticSettingsSO.enableCustomLevels, which is 0. Solo's
@@ -1509,9 +1908,21 @@ static int hook_method(const char *ns, const char *klass, const char *method, in
     return hook_install(name, addr, replacement, orig) ? 0 : 1;
 }
 
+// Looks CustomMaps up the way another plugin would (custommaps.h) and calls the export it finds.
+static void check_exports(void)
+{
+    custommaps_set_off_grid_check_fn set = (custommaps_set_off_grid_check_fn)custommaps_find("custommaps_set_off_grid_check");
+    if (set != custommaps_set_off_grid_check) {
+        LOG("levels: exports: custommaps_find returned %p, not %p", (void *)set, (void *)custommaps_set_off_grid_check);
+        return;
+    }
+    LOG("levels: exports: found by name, off-grid check %s", set(1) ? "on" : "off");
+}
+
 int levels_install_hooks(void)
 {
     int failed = 0;
+    check_exports();
     failed += hook_method("", "CustomLevelsSettingsAsyncInstaller", "InstallBindings", 0, (void *)hook_install_bindings,
                           (void **)&orig_install_bindings);
     failed += hook_method("", "BeatmapCharacteristicCollection", ".ctor", 2, (void *)hook_characteristics_ctor,
@@ -1535,6 +1946,12 @@ int levels_install_hooks(void)
                           (void **)&orig_load_level_data);
     failed += hook_method("", "BeatmapLevelLoader", "CheckBeatmapLevelDataExistsAsync", 3, (void *)hook_check_level_data,
                           (void **)&orig_check_level_data);
+    // Optional: without these, levels start without asking about missing mods.
+    hook_method("", "SinglePlayerLevelSelectionFlowCoordinator", "StartLevelOrShow360Prompt", 2,
+                (void *)hook_start_prompt, (void **)&orig_start_prompt);
+    if (hook_method("", "SinglePlayerLevelSelectionFlowCoordinator/<>c__DisplayClass39_0",
+                    "<StartLevelOrShow360Prompt>b__0", 1, (void *)hook_prompt_answer, (void **)&orig_prompt_answer) == 0)
+        g_prompt_answer_hooked = 1;
     LOG("level hooks installed, %d failed", failed);
     return failed;
 }

@@ -15,7 +15,7 @@ Background, decisions and reasoning so far: `HANDOFF.md`. This file replaces its
 | Versions | ✅ Known from FPFCMode (see Environment) |
 | Game dump, IL2CPP dump, build image, console access | ✅ Shared with FPFCMode, nothing to redo |
 | Recon | ✅ Step 1 done: `docs/ps4-custom-levels.md` (summary + hook set) and `docs/recon/` (details) |
-| Plugin code | ✅ Steps 2–11: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow, local scores, robustness and the full library. Next: 12 (required mods), 13 (environments) |
+| Plugin code | ✅ Steps 2–12: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow, local scores, robustness, the full library, reload and required mods. Next: 13 (environments) |
 
 ## Environment
 
@@ -209,14 +209,27 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
     - The first version crashed the game on the first rescan: `load_cache` didn't reset `g_cache_count`, so the second
       load wrote past its buffer. Fixed.
 
-12. **Suggested and required mods** (Siggi, 2026-12-17: a step): as SongCore `ProcessBeatmapRequirements`, per difficulty.
-    A difficulty whose `_requirements` (v4 `requirements`) names a mod that hasn't registered its capability gets
-    Play and Practice greyed out; the level stays listed. CustomMaps offers an optional interface for other plugins
-    (e.g. a Chroma port) to register capabilities. Unlike SongCore, the player can **bypass** a missing requirement
-    and play anyway, after a warning that the map might not work correctly without the mod (often it does: the 2
-    maps requiring Cinema should play fine). A panel lists the difficulty's requirements and suggestions
-    (`_suggestions` never block). In the library: Noodle Extensions 80 maps, Chroma 28 (350 more only suggest it),
-    Mapping Extensions 13, Vivify 10, Cinema 2.
+12. ✅ **Suggested and required mods** (Siggi, 2026-12-17: a step). Done 2026-12-17. A pre-hook on
+    `SinglePlayerLevelSelectionFlowCoordinator.StartLevelOrShow360Prompt` (Play and Practice) checks the selected
+    difficulty's `_requirements` (v4 `requirements`) against the registered capabilities. Play stays enabled: a
+    missing mod brings up the game's own `SimpleDialogPromptViewController` ("Missing mod … might not play correctly
+    without it", **Play anyway** / Cancel). Play anyway calls `StartLevel` directly (calling the game's lambda from
+    our hook crashed). On the console: Flares (Chroma) and levitating (Cinema) play after Play anyway; Cancel returns
+    to the level or practice screen; maps without requirements start as before.
+    - **Off-grid check.** Notes, bombs or arc/chain heads outside the 4x3 grid crash the PS4 game while the level
+      loads (Mope Mope, Noodle Extensions: SIGSEGV on an IL2CPP threadpool worker). Before starting, CustomMaps
+      streams the beatmap file (a JSON tree doesn't fit the plugin heap: 31 MB for Mope Mope) and counts them
+      (Mope Mope: 3,543 in 27 ms). If there are any, a one-button dialog says the difficulty can't be played. In
+      the library: 36 of 4,434 difficulties, all requiring Noodle Extensions or Mapping Extensions. Arc/chain
+      *tails* off the grid play fine and aren't counted. The C scanner matches a Node count on every beatmap file.
+    - **Interface for other plugins** (`src/custommaps.h`): `custommaps_register_capability(name)` and
+      `custommaps_set_off_grid_check(enabled)` (Siggi, 2026-12-17: a Noodle/Mapping Extensions port must be able to
+      turn the check off). They are prx exports; `custommaps_find(symbol)` finds them through the kernel's full
+      module list (`dynlib_get_list`, syscall 592; `sceKernelGetModuleList` lists only the game's modules) and
+      `sceKernelDlsym`. At startup CustomMaps looks itself up that way and logs "exports: found by name".
+    - Not built: a panel listing a difficulty's requirements and suggestions (`_suggestions` never block).
+    - In the library: Noodle Extensions 80 maps, Chroma 28 (350 more only suggest it), Mapping Extensions 13, Vivify
+      10, Cinema 2.
 
 13. **Environments the PS4 lacks** (Siggi, 2026-12-17: a step): a tool that extracts them from a PC install the user owns and
     writes files for `/data/beatsaber/environments/`, which the plugin registers. First a feasibility check: compare
