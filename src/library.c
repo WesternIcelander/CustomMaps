@@ -1,5 +1,7 @@
 #include "library.h"
 
+#include "api.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -166,6 +168,7 @@ static void *scan_thread(void *arg)
 {
     write_default_cover();
     scan(g_library, "library");
+    api_set_library(g_library); // custommaps_has_hash answers from the scan, before the pack is built
     __atomic_store_n(&g_done, 1, __ATOMIC_RELEASE);
     scePthreadExit(NULL);
     return NULL;
