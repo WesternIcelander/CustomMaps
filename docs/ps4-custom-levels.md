@@ -95,14 +95,34 @@ PS4 has no rules for them (no `custom_level_` anywhere). Decision (PLAN decision
 game, i.e. SongCore's `custom_level_<SHA1>`. The algorithm and the check against SongCore's cache are in PLAN.md and
 `tools/maphash.js`. Trophies: left as the game does them (decision 7), so the AchievementsEvaluationHandler hook is not used.
 
-## To verify on the console (step 2)
+## Verified on the console (step 2, 2026-12-17)
 
-1. `AppStaticSettingsSO.enableCustomLevels` / `enable360DegreeLevels` at runtime (read raw from `resources.assets` as 0 / 0).
-2. Which characteristics `BeatmapCharacteristicCollection` holds. Its constructor drops characteristics flagged as needing
-   360° movement when `enable360DegreeLevels` is off; **if 90Degree carries that flag it disappears too**, and the
-   plugin has to register it or turn the flag on.
-3. Whether the category control has a Custom Songs entry in the PS4 prefab (serialized data, not visible in the dump).
-4. The environment list, and `DefaultEnvironment` by name.
-5. `/data/beatsaber/CustomLevels` from IL2CPP `System.IO` (`File.Exists`, `File.ReadAllText`, `DirectoryInfo`).
-6. `MediaAsyncLoader` on a `.egg` and a cover in a folder whose name has spaces and non-ASCII characters.
-7. `JsonConvert.DeserializeObject(string, Type, settings)` on a v4 Info.dat.
+Log-only probes (`src/probe.c`), run with FPFC loaded and again without it. Results:
+
+1. **Settings:** `AppStaticSettingsSO`: `enableCustomLevels = 0`, `enable360DegreeLevels = 0`, `requirePrivacyPolicy = 1`.
+   `CustomLevelsSettingsAsyncInstaller._customLevelsEnabled = 0`. Both run twice per start (two app contexts).
+2. **Characteristics** (5 enabled): Standard, OneSaber, Legacy, NoArrows, **90Degree** (`containsRotationEvents = 1`,
+   `requires360Movement = 0`, so it survives the filter). Disabled: 360Degree (`requires360Movement = 1`).
+   **Lawless and Lightshow don't exist on PS4** (on PC they come from SongCore, not the base game), so
+   `GetBeatmapCharacteristicBySerializedName` returns null for them and those sets are skipped.
+3. **Category control:** the PS4 prefab has all four entries in `_allLevelCategoryInfos`: MusicPacks, **CustomSongs
+   (`LABEL_CUSTOM_LEVELS`, with icon)**, Favorites, All. Solo enables MusicPacks, Favorites, All. So the tab only needs
+   `CustomLevelsSettings.enabled` (H1).
+4. **Environments:** 44, incl. `DefaultEnvironment` and `GlassDesertEnvironment`:
+   Default, Origins, Triangle, Nice, BigMirror, Dragons, KDA, Monstercat, CrabRave, Panic, Rocket, GreenDayGrenade, GreenDay,
+   Timbaland, FitBeat, LinkinPark, GlassDesert, Multiplayer, BTS, Kaleidoscope, Interscope, Skrillex, Billie, Halloween,
+   Gaga, Weave, Pyro, EDM, TheSecond, Lizzo, TheWeeknd, RockMixtape, Dragons2, Panic2, Queen, LinkinPark2,
+   TheRollingStones, Lattice, DaftPunk, HipHop, Collider, Britney, Monstercat2, Metallica (each + `Environment`).
+5. **`System.IO` from IL2CPP on `/data`:** `File.Exists`, `File.ReadAllText` and `DirectoryInfo.GetDirectories()` +
+   `get_Name` all work, including the folder `340c2 (Accelerate - Phøenix)`. Native `sceKernelGetdents` sees the same
+   10 folders.
+6. **Media:** a plain path fails in `MediaAsyncLoader` for audio and sprites: `UriFormatException: Invalid URI: The
+   hostname could not be parsed` (from `"file://" + EscapeURL(path)`, which escapes the slashes). **A ready
+   `file:///` URI with %-escaped UTF-8 works:** the `.egg` loads as a streamed AudioClip (252 s, 44.1 kHz, stereo,
+   loadState Loaded) and the `.jpg` as a 500×500 sprite, each in ~110 ms. So the plugin hands the game `file:///` URIs for
+   the song and cover (or rewrites paths in a `MediaAsyncLoader` hook). No stb fallback needed.
+7. **Info.dat:** `StandardLevelInfoSaveData.DeserializeFromJSONString` parses 2.0.0 and 2.1.0 (non-ASCII text intact).
+   v4 4.0.1 parses with `JsonConvert.DeserializeObject(string, Type, JsonSettings.readableWithDefault)`. Name lookup for
+   `DeserializeObject/3` finds another overload; resolve it by RVA (`bridge_find_method_rva`). `GetVersion` works for both.
+8. **Two plugins:** with FPFC loaded, FPFC hooked second and chained in front of CustomMaps' `il2cpp_init`,
+   `il2cpp_init_utf16` and `PSVRDeviceManager.Tick` hooks (bridge `f010a57`). Both work. CustomMaps alone also works.

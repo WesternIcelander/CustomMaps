@@ -15,7 +15,7 @@ Background, decisions and reasoning so far: `HANDOFF.md`. This file replaces its
 | Versions | ✅ Known from FPFCMode (see Environment) |
 | Game dump, IL2CPP dump, build image, console access | ✅ Shared with FPFCMode, nothing to redo |
 | Recon | ✅ Step 1 done: `docs/ps4-custom-levels.md` (summary + hook set) and `docs/recon/` (details) |
-| Plugin code | ⬜ Not started. Step 2 is next |
+| Plugin code | ✅ Step 2: skeleton + runtime checks done on the console. Step 3 is next |
 
 ## Environment
 
@@ -36,6 +36,14 @@ All of this comes from `../FPFCMode/PLAN.md`, so the "ask Siggi" items in HANDOF
   `../Shared`). Copy the pattern from `../FPFCMode/Makefile` and `docker/build.sh`.
 - **Testing without the headset:** FPFCMode installed with `enabled = on`. The command socket on port 9888 (`ui`, `click`,
   `menu`, `key`) reaches the song list and starts levels; `node ../FPFCMode/tools/fpfccmd.js 172.23.54.11 "<cmd>"`.
+- **Test loop:** `docker/build.sh` → `ftp_upload bin/custommaps.prx` to `/data/GoldHEN/plugins/custommaps.prx` (`plugins.ini`
+  `[CUSA12878]` lists `fpfc.prx` then `custommaps.prx`) → `pad_start` (`app_launch` needs the NetPad payload; no
+  `pad_attach` needed) → `app_launch CUSA12878` → wait ~40 s → `ftp_read_text /data/beatsaber/custommaps.log` (truncated each
+  start). Maps: `ftp_upload` a folder from the PC library to `/data/beatsaber/CustomLevels/<same name>` (UTF-8 names survive).
+  The ps4 MCP covers deploying and uploading, so there are no deploy scripts. Without FPFC and without a PSVR the game stops
+  at the "Connect PlayStation VR" dialog, but the plugin still runs everything up to the menu.
+- **The PS4 clock runs ~15 min fast** (it resets on reboot), so FTP timestamps are ahead of the PC. Plugin logs use time since
+  process start and aren't affected.
 
 ## What the dump tells us
 
@@ -65,7 +73,7 @@ GoldHEN plugin (custommaps.prx, OpenOrbis C)
  ├─ hooks:    H1 InstallBindings (settings flag on)   H2 LoadAllBeatmapLevelPacks (repositories + owned ids)
  │            H3 SetupBeatmapLevelPacks (Custom Songs tab)   H4/H5 BeatmapLevelLoader cache seeding
  │            H6 PlatformLeaderboardsModel.UploadScore (no upload for our ids)
- ├─ media:    the game's own MediaAsyncLoader (fallback: LoadImage / stb_vorbis + AudioClip.Create)
+ ├─ media:    the game's own MediaAsyncLoader, given file:/// URIs (verified in step 2)
  └─ log:      /data/beatsaber/custommaps.log (truncated per start), one line per map: loaded / skipped + why
 ```
 
@@ -88,21 +96,26 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
    `tools/disasm.js`, and traced the custom-level path through the PS4 build (three parallel subagents for level
    construction, load path, media + scores; key claims re-checked by hand). Result: `docs/ps4-custom-levels.md`,
    details in `docs/recon/`.
-2. **Skeleton plugin + runtime checks.** Repo layout like FPFCMode: `Makefile`, `docker/build.sh`, `src/main.c`, `src/log.c`,
-   `tools/deploy.js` (build, FTP the `.prx`, add it to `plugins.ini` under `[CUSA12878]` without touching the `fpfc.prx`
-   line), `tools/upload-maps.js` (FTP map folders from the PC library to `/data/beatsaber/CustomLevels`). It logs its version,
-   the IL2CPP ready callback, and the result of looking up every class and method in the hook set (MATCH against the dump).
-   Then, from a log-only hook once the menu is up, it answers the "To verify on the console" list in
-   `docs/ps4-custom-levels.md`: settings flags, characteristics (is 90Degree there?), environments, the category control's
-   entries, `System.IO` on `/data` (incl. the non-ASCII folder), `MediaAsyncLoader` on an `.egg` and a cover, and v4 Info.dat
-   through `JsonConvert`. Check it loads with `fpfc.prx` both in `plugins.ini` and removed from it.
+2. ✅ **Skeleton plugin + runtime checks.** Done 2026-12-17. `src/main.c` (entry, title check, lookups), `src/game.h`
+   (hook set + 2.04 addresses), `src/scan.c` (native folder listing), `src/probe.c` (log-only probes), `src/log.c`.
+   Results in `docs/ps4-custom-levels.md`, "Verified on the console". In short: every hook-set method resolves by name
+   and matches the dump; 90Degree survives and Lawless / Lightshow don't exist; the Custom Songs entry is in the prefab;
+   `System.IO`, v2 and v4 Info.dat parsing work on `/data` incl. non-ASCII names; audio and covers load through the
+   game's `MediaAsyncLoader` when given `file:///` URIs (plain paths fail).
+   - **Shared bridge fixes found on the way** (`../Shared`, both plugins' submodules moved to `498ec20`, FPFC rebuilt):
+     every plugin hooks `il2cpp_init`, and a second detour over the first used to build a self-looping trampoline. The
+     detour now chains onto an existing hook and claims a fresh target atomically (`f010a57`, host test with a
+     two-thread race). Verified on the console: FPFC chained in front of CustomMaps on `il2cpp_init`, `il2cpp_init_utf16`
+     and `PSVRDeviceManager.Tick`. The bridge also gained `bridge_invoke` (runtime_invoke, exceptions as text),
+     `object_new`, static fields and UTF-8 strings (`498ec20`). **Not pushed to GitHub yet.**
+   - Loads and runs with and without `fpfc.prx` in `plugins.ini`.
 3. **Custom Songs tab.** H1 (and H3 with an empty pack list). Done when the tab shows in Solo and the game survives
    opening it.
 4. **Metadata.** Scan, ids, Info.dat v2 and v4, build `BeatmapLevel`s and the pack, H2 + H3. Done when the test maps appear
    with name, author, BPM and difficulties, and selecting one doesn't crash. Every skipped map is logged with the reason.
 5. **Cover images.** Done when covers show in the list and the detail view. Missing or broken cover → default cover.
-6. **Audio.** Song preview in the list, then the full song, through the game's `MediaAsyncLoader`. Fallback: decode with
-   stb_vorbis in the plugin and `AudioClip.Create` + `SetData`.
+6. **Audio.** Song preview in the list, then the full song, through the game's `MediaAsyncLoader` with `file:///` URIs
+   (a 252 s `.egg` streamed fine in step 2).
 7. **Play a level.** H4 + H5 (level data from `FileSystemBeatmapLevelData` via the loader cache). Done when maps in v2, v3
    and v4 format each play to the end (No Fail, through FPFC), with notes, walls, lights and audio in sync, plus the
    90Degree map.
@@ -121,19 +134,15 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
    media, environment names, color schemes, per-difficulty basic data), and some types (`FileSystemBeatmapLevelData`, the
    per-difficulty generic dictionary) have no static TypeInfo. Mitigation: mirror the PC source line by line, and build
    small IL2CPP helpers (new object, string, array, list, dictionary, value tuple, GC handle) in the shared bridge.
-2. **v4 Info.dat** has no ready deserializer on PS4. The non-generic `JsonConvert.DeserializeObject` is the plan; a small C
-   JSON parser is the fallback. Only 28 of the 1,387 library maps are v4, so v2 comes first.
-3. **90Degree may be filtered out.** The characteristic collection drops characteristics needing 360° movement when
-   `enable360DegreeLevels` is off (it is, in the PS4 asset). If 90Degree carries that flag, the plugin has to keep it
-   without letting 360Degree in. Checked in step 2.
-4. **Custom Songs tab prefab.** If the PS4 category control has no Custom Songs entry, the tab won't show even with H1
-   and the plugin must add the entry (or show the pack under another category). Checked in step 2.
+2. ~~**v4 Info.dat**~~ Resolved in step 2: `JsonConvert.DeserializeObject(string, Type, settings)` parses it.
+3. ~~**90Degree may be filtered out.**~~ Resolved in step 2: 90Degree has `requires360Movement = 0` and is enabled.
+4. ~~**Custom Songs tab prefab.**~~ Resolved in step 2: the entry is in the prefab; only the settings flag is off.
 5. **Unknown characteristics in the save.** Scores keyed by a characteristic the game doesn't know are dropped when the
    save reloads. Fine for 360Degree (skipped anyway); for Lawless / Lightshow it means scores that don't stick unless the
    plugin registers those characteristics.
 6. **Missing environments** crash scene setup (inferred from PC). Map unknown names to `DefaultEnvironment`.
-7. **Audio and covers from `/data`.** `file://` + `EscapeURL` on PS4, FMOD Ogg at runtime and folder names with spaces
-   are all unproven. The stb_vorbis fallback costs memory and load time (a 4-minute song is ~40 MB of float PCM).
+7. ~~**Audio and covers from `/data`.**~~ Resolved in step 2: they load through the game's own loader as `file:///` URIs
+   with %-escaped UTF-8 paths. Plain paths fail (the PS4 escapes the slashes).
 8. **Hook timing.** H1 must beat app init, and the pack must exist before `LoadAllBeatmapLevelPacks`, or the plugin calls
    `ReloadAllBeatmapLevelPacks` after scanning.
 
@@ -190,4 +199,6 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
 
 ## Open questions
 
-None right now.
+1. **Lawless and Lightshow difficulties** (141 and 80 difficulties in the library). The PS4 build doesn't have these
+   characteristics; on PC they come from SongCore, not the base game. Skip them (as vanilla PC would), or register
+   them so they show and play like on modded PC?
