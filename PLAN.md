@@ -15,7 +15,7 @@ Background, decisions and reasoning so far: `HANDOFF.md`. This file replaces its
 | Versions | ✅ Known from FPFCMode (see Environment) |
 | Game dump, IL2CPP dump, build image, console access | ✅ Shared with FPFCMode, nothing to redo |
 | Recon | ✅ Step 1 done: `docs/ps4-custom-levels.md` (summary + hook set) and `docs/recon/` (details) |
-| Plugin code | ✅ Steps 2–4: skeleton, runtime checks, Custom Songs tab, metadata. Step 5 is next |
+| Plugin code | ✅ Steps 2–5: skeleton, runtime checks, Custom Songs tab, metadata, covers. Step 6 is next |
 
 ## Environment
 
@@ -133,7 +133,14 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
    - The detail view says "Error loading data." under the difficulties: with `hasPrecalculatedData = false` (as PC)
      it loads the level data for duration and counts, which needs H4/H5 (step 7).
    - Color schemes from Info.dat are not mapped yet (`null`, the environment's colors): step 7.
-5. **Cover images.** Covers show since step 4. Left: missing or broken cover → default cover, and a pack cover.
+5. ✅ **Cover images.** Done 2026-12-17. Covers (JPEG and PNG) show in the list and the detail view since step 4.
+   A cover that is not set, missing, or doesn't start like a PNG/JPEG gets the plugin's default cover
+   (`assets/default-cover.png`, drawn by `tools/make-default-cover.js`, embedded as `src/default_cover.h` and written to
+   `/data/beatsaber/custommaps/default-cover.png` at startup). On PC a failed cover is null, which the list handles
+   but `BlurredCoverImageView` doesn't (`sprite.texture`), so the plugin avoids handing the game one. Checked with two
+   test maps on the console, `zz-test (missing cover)` and `zz-test (broken cover)` (copies of 1021b; kept for step 10).
+   The pack shows the game's own Custom Levels icon, as vanilla PC does for custom packs (cover `null`).
+   A cover that starts right but is truncated still fails in the game (null, as on PC).
 6. **Audio.** Song preview in the list, then the full song, through the game's `MediaAsyncLoader` with `file:///` URIs
    (a 252 s `.egg` streamed fine in step 2).
 7. **Play a level.** H4 + H5 (level data from `FileSystemBeatmapLevelData` via the loader cache). Done when maps in v2, v3

@@ -11,6 +11,12 @@ int fs_read_file(const char *path, char **data, size_t *len);
 int fs_is_file(const char *path);
 // Feeds the file's bytes to s. Returns 0 on success.
 int fs_hash_file(const char *path, Sha1 *s);
+// Reads up to n bytes from the start of a file. Returns the count read, or -1.
+int fs_read_head(const char *path, void *buf, int n);
+// Size of a regular file, or -1.
+long fs_file_size(const char *path);
+// Creates or replaces a file (and its parent directory, one level). Returns 0 on success.
+int fs_write_file(const char *path, const void *data, size_t len);
 // Calls fn for every subdirectory of dir (not . or ..). Returns the number found, or -1 if dir can't be opened.
 typedef void (*fs_dir_fn)(const char *name, void *ctx);
 int fs_list_dirs(const char *dir, fs_dir_fn fn, void *ctx);

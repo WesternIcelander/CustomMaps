@@ -5,6 +5,8 @@
 #include <stdint.h>
 
 #define CM_LEVELS_DIR "/data/beatsaber/CustomLevels"
+#define CM_DATA_DIR   "/data/beatsaber/custommaps" // the plugin's own files
+#define CM_DEFAULT_COVER CM_DATA_DIR "/default-cover.png" // for maps whose cover is missing or not an image
 
 typedef struct LibraryMap {
     char folder[256];    // folder name (UTF-8)

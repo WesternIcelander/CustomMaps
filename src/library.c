@@ -8,6 +8,7 @@
 
 #include "fsys.h"
 #include "log.h"
+#include "default_cover.h"
 #include "maphash.h"
 
 static Library g_library;
@@ -34,9 +35,20 @@ static void add_name(const char *name, void *ctx)
 
 static int cmp_names(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
 
+static void write_default_cover(void)
+{
+    if (fs_file_size(CM_DEFAULT_COVER) == (long)sizeof(k_default_cover_png))
+        return;
+    if (fs_write_file(CM_DEFAULT_COVER, k_default_cover_png, sizeof(k_default_cover_png)) == 0)
+        LOG("library: wrote %s", CM_DEFAULT_COVER);
+    else
+        LOG("library: can't write %s", CM_DEFAULT_COVER);
+}
+
 static void *scan_thread(void *arg)
 {
     uint64_t t0 = sceKernelGetProcessTime();
+    write_default_cover();
     NameList names = {0};
     int found = fs_list_dirs(CM_LEVELS_DIR, add_name, &names);
     if (found < 0)

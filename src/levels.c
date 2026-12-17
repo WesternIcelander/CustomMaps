@@ -226,11 +226,30 @@ static void uri_escape(const char *p, char *out, size_t cap)
     out[n] = 0;
 }
 
-static Il2CppString *escaped(Il2CppString *file_name)
+// Absolute path -> its URI path part ("/data/..." escaped); FileSystemPreviewMediaData joins it to rootPath "file://".
+static Il2CppString *uri_path(const char *path)
 {
-    char name[512], esc[1536];
-    uri_escape(utf8(file_name, name, sizeof(name)), esc, sizeof(esc));
+    char esc[2048];
+    uri_escape(path, esc, sizeof(esc));
     return str(esc);
+}
+
+// A cover the game can show: the file exists and starts like a PNG or JPEG. UnityWebRequestTexture decodes by
+// content, so the extension doesn't matter.
+static int cover_ok(const char *path, const char **why)
+{
+    unsigned char head[8];
+    int n = fs_read_head(path, head, sizeof(head));
+    if (n < 0) {
+        *why = "missing";
+        return 0;
+    }
+    if (n >= 8 && memcmp(head, "\x89PNG\r\n\x1a\n", 8) == 0)
+        return 1;
+    if (n >= 3 && head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF)
+        return 1;
+    *why = "not a PNG or JPEG";
+    return 0;
 }
 
 // PC CustomLevelLoader.CreateEnvironmentName: the environment's serialized name, or the default's if the game
@@ -487,22 +506,27 @@ static void *build_level(const LibraryMap *map)
         return NULL;
     }
 
-    // Cover and preview audio as file:/// URIs: the constructor joins rootPath + "/" + file.
-    char root[1024], root_uri[2048];
-    snprintf(root, sizeof(root), "%s/%s", CM_LEVELS_DIR, map->folder);
-    memcpy(root_uri, "file://", 7);
-    uri_escape(root, root_uri + 7, sizeof(root_uri) - 7);
-    void *preview_args[5] = {g_sprite_loader, g_audio_loader, str(root_uri), escaped(p.cover_file),
-                             escaped(p.preview_file)};
-    void *preview = keep(new_object(R.preview, 5, preview_args));
-    if (!preview)
+    // Cover and preview audio as file:/// URIs: the constructor joins rootPath "file://" and the absolute paths.
+    char cover_name[512], cover[1024], preview[1024];
+    const char *why = NULL;
+    utf8(p.cover_file, cover_name, sizeof(cover_name));
+    snprintf(cover, sizeof(cover), "%s/%s/%s", CM_LEVELS_DIR, map->folder, cover_name);
+    if (!cover_name[0] ? (why = "not set", 1) : !cover_ok(cover, &why)) {
+        LOG("levels: %s: cover '%s' %s, using the default cover", map->folder, cover_name, why);
+        snprintf(cover, sizeof(cover), "%s", CM_DEFAULT_COVER);
+    }
+    utf8(p.preview_file, preview, sizeof(preview));
+    snprintf(path, sizeof(path), "%s/%s/%s", CM_LEVELS_DIR, map->folder, preview);
+    void *preview_args[5] = {g_sprite_loader, g_audio_loader, str("file://"), uri_path(cover), uri_path(path)};
+    void *preview_data = keep(new_object(R.preview, 5, preview_args));
+    if (!preview_data)
         return NULL;
 
     int32_t version = -1, content_rating = 1; // PlayerSensitivityFlag.Safe
     uint8_t has_precalculated_data = 0;       // as PC: the detail view works out duration and counts
     void *args[17] = {&version, &has_precalculated_data, str(map->level_id), p.song_name, p.song_sub_name,
                       p.song_author, p.mappers, p.lighters, &p.bpm, &p.lufs, &p.song_time_offset, &p.preview_start,
-                      &p.preview_duration, &p.song_duration, &content_rating, preview, p.dict};
+                      &p.preview_duration, &p.song_duration, &content_rating, preview_data, p.dict};
     void *level = new_object(R.level, 17, args);
     if (level) {
         char name[160], author[160];

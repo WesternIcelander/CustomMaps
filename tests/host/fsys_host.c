@@ -49,6 +49,32 @@ int fs_hash_file(const char *path, Sha1 *s)
     return 0;
 }
 
+int fs_read_head(const char *path, void *buf, int n)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    int got = (int)fread(buf, 1, (size_t)n, f);
+    fclose(f);
+    return got;
+}
+
+long fs_file_size(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode) ? (long)st.st_size : -1;
+}
+
+int fs_write_file(const char *path, const void *data, size_t len)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f)
+        return -1;
+    size_t n = fwrite(data, 1, len, f);
+    fclose(f);
+    return n == len ? 0 : -1;
+}
+
 int fs_list_dirs(const char *dir, fs_dir_fn fn, void *ctx)
 {
     DIR *d = opendir(dir);
