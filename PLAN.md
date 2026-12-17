@@ -15,7 +15,7 @@ Background, decisions and reasoning so far: `HANDOFF.md`. This file replaces its
 | Versions | ✅ Known from FPFCMode (see Environment) |
 | Game dump, IL2CPP dump, build image, console access | ✅ Shared with FPFCMode, nothing to redo |
 | Recon | ✅ Step 1 done: `docs/ps4-custom-levels.md` (summary + hook set) and `docs/recon/` (details) |
-| Plugin code | ✅ Steps 2–10: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow, local scores, robustness and the full library. Next: step 11 (reload), 12 (required mods), 13 (environments) |
+| Plugin code | ✅ Steps 2–11: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow, local scores, robustness and the full library. Steps 11 (reload) done. Next: 12 (required mods), 13 (environments) |
 
 ## Environment
 
@@ -191,10 +191,23 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
      versions 2.6 / 3.3 (Never Gonna Die), an environment the PS4 doesn't have (Paradise, ColdplayEnvironment → the
      default, as on PC), beatmaps without a version field (I'm Born to Run). 360Degree difficulties are skipped (11 maps).
      Environments the PS4 lacks, in the library: Origins, ColdplayEnvironment, GridEnvironment, HipHopMixtape2Environment.
-11. **Reload without restarting the game** (Siggi, 2026-12-17: a step). Rescan `CustomLevels` (fast with the hash
-    cache), rebuild the Custom Levels pack and hand it to the game's models and views again, while the game runs. A
-    way to trigger it from the game (e.g. a button in the Custom Levels view), and a small optional interface other
-    plugins can call (the BeatSaver downloader, after a download). Levels that didn't change keep their objects.
+11. ✅ **Reload without restarting the game.** Done 2026-12-17. The library rescans in the background
+    (`library_rescan_start`, ~0.4 s with the hash cache) and the tick applies it on the main thread.
+    - **Triggers:** opening Solo (H3; not within 5 s of the last scan), so maps uploaded over FTP show up without a
+      button or restart; and the file `/data/beatsaber/custommaps/reload` (`CM_RELOAD_REQUEST`), which CustomMaps
+      checks once a second and deletes: the interface for other plugins (the BeatSaver downloader) and scripts.
+    - **Rebuild:** a map with the same folder, file stamp and id keeps its level object; new and changed maps (and maps
+      that had no level, e.g. a song still uploading) are built. If anything changed, a new pack with the same id
+      replaces the old one in both BeatmapLevelsModels' repositories, the Solo controllers get the new pack arrays, and
+      a Solo list on screen is shown again with `UpdateSecondChildControllerContent` (PC `UpdateCustomSongs`). With no
+      change nothing is touched, so the list keeps its scroll position.
+    - **Tick:** `Zenject.MonoKernel.Update` (post). `TickableManager.Update` has no callers in this build: it's inlined
+      into `MonoKernel.Update`.
+    - **Checked on the console:** opening Solo with no change: rescan, no reload. Moving a map out and writing the
+      request: "reload: 1384 levels (0 maps built, 1 removed) in 31 ms" and it vanished from the list on screen; moving
+      it back: "1 maps built" in 33 ms, back in the list with the same id, and it plays.
+    - The first version crashed the game on the first rescan: `load_cache` didn't reset `g_cache_count`, so the second
+      load wrote past its buffer. Fixed.
 
 12. **Suggested and required mods** (Siggi, 2026-12-17: a step): as SongCore `ProcessBeatmapRequirements`, per difficulty.
     A difficulty whose `_requirements` (v4 `requirements`) names a mod that hasn't registered its capability gets

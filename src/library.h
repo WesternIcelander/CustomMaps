@@ -30,3 +30,12 @@ typedef struct Library {
 void library_scan_start(void);
 // Waits for the scan. Returns NULL if it isn't done within timeout_ms.
 const Library *library_wait(uint32_t timeout_ms);
+
+// Rescans in the background (after the startup scan; one scan at a time). Returns 1 if a rescan started.
+int library_rescan_start(void);
+// 1 while a rescan runs.
+int library_rescan_running(void);
+// The finished rescan's library (the caller owns it: library_free), or NULL if none is ready.
+Library *library_rescan_take(void);
+// Frees a library and its maps' Info.dat texts.
+void library_free(Library *lib);

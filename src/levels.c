@@ -992,19 +992,19 @@ static void *build_level_data(const LibraryMap *map)
     return data;
 }
 
-// The pack's levels and their maps, in the same order.
-static const LibraryMap **g_level_maps;
-static int g_level_count;
+// The library the pack was built from, and for each of its maps the index of its level in the pack (-1: no level).
+static Library *g_lib;
+static int *g_map_level;
 
 static const LibraryMap *map_for_level_id(Il2CppString *id)
 {
     char buf[320];
     utf8(id, buf, sizeof(buf));
-    if (strncmp(buf, "custom_level_", 13) != 0)
+    if (!g_lib || strncmp(buf, "custom_level_", 13) != 0)
         return NULL;
-    for (int i = 0; i < g_level_count; i++)
-        if (strcmp(g_level_maps[i]->level_id, buf) == 0)
-            return g_level_maps[i];
+    for (int i = 0; i < g_lib->count; i++)
+        if (g_map_level[i] >= 0 && strcmp(g_lib->maps[i].level_id, buf) == 0)
+            return &g_lib->maps[i];
     return NULL;
 }
 
@@ -1017,7 +1017,7 @@ static level_task_fn orig_load_level_data, orig_check_level_data;
 
 static void seed_cache(void *loader, void *level)
 {
-    if (!g_level_count || !level)
+    if (!g_lib || !level)
         return;
     Il2CppString *id = AT(level, 0x18, Il2CppString *); // BeatmapLevel.levelID
     const LibraryMap *map = map_for_level_id(id);
@@ -1105,68 +1105,128 @@ static void *g_pack;          // BeatmapLevelPack, rooted by g_pack_root
 static uint32_t g_pack_root;
 static int g_pack_tried;
 
-static void *build_pack(void *levels_model, const Library *lib)
+static int cmp_folder(const void *key, const void *map) { return strcmp(key, ((const LibraryMap *)map)->folder); }
+
+// Index of the map in folder `folder` of lib (maps are sorted by folder), or -1.
+static int find_map(const Library *lib, const char *folder)
 {
-    if (lib->count == 0 || !resolve())
+    const LibraryMap *m = lib && lib->count
+                              ? bsearch(folder, lib->maps, (size_t)lib->count, sizeof(LibraryMap), cmp_folder)
+                              : NULL;
+    return m ? (int)(m - lib->maps) : -1;
+}
+
+// The levels of lib's maps, in lib's order; map_level[i] gets map i's index in them (-1: no level). A map whose
+// folder, files (MapInfo stamp) and id are the same as in the pack's library keeps its level; the others are built
+// (also maps that had no level: a missing song or cover may have arrived since). *built counts the maps built.
+static Il2CppArray *build_levels(const Library *lib, int *map_level, int *built)
+{
+    Il2CppArray *old_levels = g_pack ? AT(g_pack, 0x40, Il2CppArray *) : NULL; // BeatmapLevelPack._beatmapLevels
+    Il2CppArray *all = il2cpp.array_new(R.level, (uintptr_t)(lib->count ? lib->count : 1));
+    uint32_t all_root = il2cpp.gchandle_new((Il2CppObject *)all, false);
+    int n = 0;
+    *built = 0;
+    for (int i = 0; i < lib->count; i++) {
+        const LibraryMap *m = &lib->maps[i];
+        int old = find_map(g_lib, m->folder);
+        void *level = NULL;
+        if (old >= 0 && g_map_level[old] >= 0 && g_lib->maps[old].stamp == m->stamp &&
+            strcmp(g_lib->maps[old].level_id, m->level_id) == 0)
+            level = array_at(old_levels, g_map_level[old]);
+        if (!level) {
+            level = build_level(m);
+            release_kept();
+            (*built)++;
+        }
+        map_level[i] = level ? n : -1;
+        if (level)
+            bridge_array_set_ref(all, (uintptr_t)n++, level);
+    }
+    Il2CppArray *levels = il2cpp.array_new(R.level, (uintptr_t)n);
+    for (int i = 0; i < n; i++)
+        bridge_array_set_ref(levels, (uintptr_t)i, array_at(all, i));
+    il2cpp.gchandle_free(all_root);
+    return levels;
+}
+
+// A BeatmapLevelPack with our id holding `levels`, rooted in place of the old one.
+static void *make_pack(Il2CppArray *levels)
+{
+    int32_t buy_option = 0, content_rating = 1; // PackBuyOption.Default, PlayerSensitivityFlag.Safe
+    void *args[8] = {str(PACK_ID), str(PACK_NAME), str(PACK_NAME), NULL, NULL, &buy_option, levels, &content_rating};
+    void *pack = new_object(R.pack, 8, args);
+    if (!pack)
         return NULL;
+    uint32_t old_root = g_pack_root;
+    g_pack_root = il2cpp.gchandle_new(pack, false);
+    if (old_root)
+        il2cpp.gchandle_free(old_root);
+    g_pack = pack;
+    return pack;
+}
+
+static int can_build(void)
+{
+    if (!resolve())
+        return 0;
     if (!g_characteristics || !g_environments) {
         LOG("levels: no %s yet, can't build levels",
             !g_characteristics ? "BeatmapCharacteristicCollection" : "EnvironmentsListModel");
-        return NULL;
+        return 0;
     }
+    return 1;
+}
+
+static void *build_pack(void *levels_model, Library *lib)
+{
+    if (lib->count == 0 || !can_build())
+        return NULL;
     void *loader = AT(levels_model, 0x28, void *); // BeatmapLevelsModel.levelLoader (BeatmapLevelLoader)
     g_audio_loader = loader ? AT(loader, 0x30, void *) : NULL; // BeatmapLevelLoader._audioClipAsyncLoader
     if (!g_audio_loader || !g_sprite_loader)
         LOG("levels: warning: no %s, previews won't load", !g_audio_loader ? "AudioClipAsyncLoader" : "SpriteAsyncLoader");
 
     uint64_t t0 = sceKernelGetProcessTime();
-    Il2CppArray *all = il2cpp.array_new(R.level, (uintptr_t)lib->count);
-    uint32_t all_root = il2cpp.gchandle_new((Il2CppObject *)all, false);
-    g_level_maps = calloc((size_t)lib->count, sizeof(*g_level_maps));
-    int n = 0;
-    for (int i = 0; i < lib->count && g_level_maps; i++) {
-        void *level = build_level(&lib->maps[i]);
-        if (level) {
-            g_level_maps[n] = &lib->maps[i];
-            bridge_array_set_ref(all, (uintptr_t)n++, level);
-        }
-        release_kept();
-    }
-    g_level_count = n;
-    Il2CppArray *levels = il2cpp.array_new(R.level, (uintptr_t)n);
-    for (int i = 0; i < n; i++)
-        bridge_array_set_ref(levels, (uintptr_t)i, array_at(all, i));
-    il2cpp.gchandle_free(all_root);
+    int *map_level = calloc((size_t)lib->count, sizeof(int)), built;
+    if (!map_level)
+        return NULL;
+    Il2CppArray *levels = build_levels(lib, map_level, &built);
+    int n = array_len(levels);
     if (n == 0) {
         LOG("levels: no level could be built from %d maps", lib->count);
+        free(map_level);
         return NULL;
     }
-
-    int32_t buy_option = 0, content_rating = 1; // PackBuyOption.Default, PlayerSensitivityFlag.Safe
-    void *args[8] = {str(PACK_ID), str(PACK_NAME), str(PACK_NAME), NULL, NULL, &buy_option, levels, &content_rating};
-    void *pack = new_object(R.pack, 8, args);
-    if (!pack)
+    if (!make_pack(levels)) {
+        free(map_level);
         return NULL;
-    g_pack_root = il2cpp.gchandle_new(pack, false);
+    }
+    g_lib = lib;
+    g_map_level = map_level;
     LOG("levels: pack %s: %d levels from %d maps, built in %u ms", PACK_ID, n, lib->count,
         (unsigned)((sceKernelGetProcessTime() - t0) / 1000));
-    return pack;
+    return g_pack;
 }
 
 // --- H2: BeatmapLevelsModel.LoadAllBeatmapLevelPacks, post ---------------------------------------------------
 // Adds the pack to the loaded (+0x50) and existing (+0x58) repositories, as PC does with its custom repository,
 // and makes its levels and the pack always owned (BeatmapLevelsEntitlementModel +0x18 / +0x20), as PC's
-// "custom_level_" checks did.
+// "custom_level_" checks did. A reload puts the new pack in place of the old one.
 
 static void add_to_repository(void *model, int off)
 {
     void *repo = AT(model, off, void *);
     Il2CppArray *old = repo ? AT(repo, 0x10, Il2CppArray *) : NULL; // _beatmapLevelPacks
-    int n = array_len(old);
-    Il2CppArray *packs = il2cpp.array_new(R.pack, (uintptr_t)n + 1);
+    int n = array_len(old), ours = -1;
+    Il2CppString *id = str(PACK_ID);
+    for (int i = 0; i < n && ours < 0; i++)
+        if (array_at(old, i) && same_string(AT(array_at(old, i), 0x10, Il2CppString *), id)) // packID
+            ours = i;
+    Il2CppArray *packs = il2cpp.array_new(R.pack, (uintptr_t)(ours >= 0 ? n : n + 1));
     for (int i = 0; i < n; i++)
-        bridge_array_set_ref(packs, (uintptr_t)i, array_at(old, i));
-    bridge_array_set_ref(packs, (uintptr_t)n, g_pack);
+        bridge_array_set_ref(packs, (uintptr_t)i, i == ours ? g_pack : array_at(old, i));
+    if (ours < 0)
+        bridge_array_set_ref(packs, (uintptr_t)n, g_pack);
     void *args[1] = {packs};
     void *new_repo = new_object(R.repository, 1, args);
     if (new_repo)
@@ -1207,54 +1267,87 @@ static void add_pack_to_model(void *model)
     LOG("levels: BeatmapLevelsModel %p: pack added", model);
 }
 
-// BeatmapLevelsModels that loaded their packs before ours existed (the scan was still running), rooted.
-static uint32_t g_waiting_models[4];
-static int g_waiting_count;
+// Objects kept for a reload (rooted, one entry per object): the BeatmapLevelsModels (H2) and the
+// LevelFilteringNavigationControllers (H3).
+#define MAX_KEPT 4
+typedef struct {
+    uint32_t handles[MAX_KEPT];
+    int count;
+} KeptList;
 
-// Builds the pack once the scan is done (waiting up to wait_ms for it). Returns 1 when the pack exists.
+static KeptList g_models, g_navs;
+
+static void keep_object(KeptList *list, void *obj)
+{
+    for (int i = 0; i < list->count; i++)
+        if (il2cpp.gchandle_get_target(list->handles[i]) == obj)
+            return;
+    if (list->count < MAX_KEPT)
+        list->handles[list->count++] = il2cpp.gchandle_new(obj, false);
+}
+
+// Builds the pack once the startup scan is done (waiting up to wait_ms for it). Returns 1 when the pack exists.
 static int ensure_pack(void *model, uint32_t wait_ms)
 {
     if (g_pack || g_pack_tried)
         return g_pack != NULL;
-    const Library *lib = library_wait(wait_ms);
+    Library *lib = (Library *)library_wait(wait_ms);
     if (!lib)
         return 0;
     g_pack_tried = 1;
-    g_pack = build_pack(model, lib);
+    build_pack(model, lib);
     return g_pack != NULL;
 }
 
 static void hook_load_all_packs(void *self, const MethodInfo *mi)
 {
     orig_load_all_packs(self, mi);
-    if (ensure_pack(self, g_waiting_count ? 0 : LIBRARY_WAIT_MS)) { // a model already waits: don't wait again
+    int waiting = g_models.count > 0 && !g_pack_tried; // a model already waits: don't wait again
+    keep_object(&g_models, self);
+    if (ensure_pack(self, waiting ? 0 : LIBRARY_WAIT_MS))
         add_pack_to_model(self);
-    } else if (!g_pack_tried && g_waiting_count < (int)(sizeof(g_waiting_models) / sizeof(g_waiting_models[0]))) {
-        g_waiting_models[g_waiting_count++] = il2cpp.gchandle_new(self, false);
+    else if (!g_pack_tried)
         LOG("levels: the library scan is still running; custom levels come when Solo opens");
-    }
 }
 
 // The scan finished after the game loaded its packs: build ours now and give it to those models.
 static void add_late_pack(void)
 {
-    if (g_pack || g_pack_tried || !g_waiting_count)
+    if (g_pack || g_pack_tried || !g_models.count)
         return;
-    void *first = il2cpp.gchandle_get_target(g_waiting_models[0]);
-    if (!ensure_pack(first, 0))
+    if (!ensure_pack(il2cpp.gchandle_get_target(g_models.handles[0]), 0))
         return; // still scanning: try again next time
-    for (int i = 0; i < g_waiting_count; i++) {
-        void *model = il2cpp.gchandle_get_target(g_waiting_models[i]);
+    for (int i = 0; i < g_models.count; i++) {
+        void *model = il2cpp.gchandle_get_target(g_models.handles[i]);
         if (g_pack && model)
             add_pack_to_model(model);
-        il2cpp.gchandle_free(g_waiting_models[i]);
     }
-    g_waiting_count = 0;
 }
 
 // --- H3: LevelFilteringNavigationController.SetupBeatmapLevelPacks, post -----------------------------------------
 // What the stubbed UpdateCustomSongs would have done: the Custom Songs list (+0x158), all packs (+0x168) and the
-// search view's packs. With +0x158 set, the stub never runs.
+// search view's packs. With +0x158 set, the stub never runs. Opening Solo also starts a rescan (reload below).
+
+static void set_custom_packs(void *nav)
+{
+    Il2CppArray *custom = il2cpp.array_new(R.pack, 1);
+    bridge_array_set_ref(custom, 0, g_pack);
+    set_ref(nav, 0x158, custom); // _customLevelPacks
+    Il2CppArray *ost = AT(nav, 0x148, Il2CppArray *), *music = AT(nav, 0x150, Il2CppArray *);
+    int n_ost = array_len(ost), n_music = array_len(music), k = 0;
+    Il2CppArray *all = il2cpp.array_new(R.pack, (uintptr_t)(n_ost + n_music + 1));
+    for (int i = 0; i < n_ost; i++)
+        bridge_array_set_ref(all, (uintptr_t)k++, array_at(ost, i));
+    for (int i = 0; i < n_music; i++)
+        bridge_array_set_ref(all, (uintptr_t)k++, array_at(music, i));
+    bridge_array_set_ref(all, (uintptr_t)k, g_pack);
+    set_ref(nav, 0x168, all); // _allBeatmapLevelPacks
+    void *search = AT(nav, 0xC8, void *); // _levelSearchViewController
+    if (search)
+        set_ref(search, 0x150, all); // LevelSearchViewController._beatmapLevelPacks
+}
+
+static void request_reload(const char *why);
 
 static method0_fn orig_setup_packs;
 
@@ -1264,21 +1357,127 @@ static void hook_setup_packs(void *self, const MethodInfo *mi)
     orig_setup_packs(self, mi);
     if (!g_pack || !AT(self, 0x119, uint8_t)) // _enableCustomLevels
         return;
-    Il2CppArray *custom = il2cpp.array_new(R.pack, 1);
-    bridge_array_set_ref(custom, 0, g_pack);
-    set_ref(self, 0x158, custom); // _customLevelPacks
-    Il2CppArray *ost = AT(self, 0x148, Il2CppArray *), *music = AT(self, 0x150, Il2CppArray *);
-    int n_ost = array_len(ost), n_music = array_len(music), k = 0;
-    Il2CppArray *all = il2cpp.array_new(R.pack, (uintptr_t)(n_ost + n_music + 1));
-    for (int i = 0; i < n_ost; i++)
-        bridge_array_set_ref(all, (uintptr_t)k++, array_at(ost, i));
-    for (int i = 0; i < n_music; i++)
-        bridge_array_set_ref(all, (uintptr_t)k++, array_at(music, i));
-    bridge_array_set_ref(all, (uintptr_t)k, g_pack);
-    set_ref(self, 0x168, all); // _allBeatmapLevelPacks
-    void *search = AT(self, 0xC8, void *); // _levelSearchViewController
-    if (search)
-        set_ref(search, 0x150, all); // LevelSearchViewController._beatmapLevelPacks
+    keep_object(&g_navs, self);
+    set_custom_packs(self);
+    request_reload(NULL);
+}
+
+// --- Reload: rescan the folder in the background, then rebuild what changed (main thread, from the tick) ----------
+// Started when Solo opens (above) and when a file CM_RELOAD_REQUEST appears (other plugins, scripts: write it, and
+// CustomMaps deletes it and reloads). New and changed maps get built; the others keep their levels. If anything
+// changed, the new pack replaces the old one in the models and the Solo lists, and a Solo list on screen is shown
+// again (PC UpdateCustomSongs).
+
+#define CM_RELOAD_REQUEST CM_DATA_DIR "/reload"
+#define RELOAD_POLL_US 1000000ull       // how often the tick looks for CM_RELOAD_REQUEST
+#define RELOAD_MIN_GAP_US 5000000ull    // a Solo open right after a scan doesn't scan again
+
+static int g_reload_wanted;
+static uint64_t g_last_scan_us, g_last_poll_us;
+
+static void request_reload(const char *why)
+{
+    if (why) {
+        LOG("levels: reload requested (%s)", why);
+        g_reload_wanted = 2; // explicit: always
+    } else if (!g_reload_wanted && sceKernelGetProcessTime() - g_last_scan_us >= RELOAD_MIN_GAP_US) {
+        g_reload_wanted = 1;
+    }
+}
+
+static void refresh_navs(void)
+{
+    static const MethodInfo *update_content, *get_category;
+    if (!update_content) {
+        update_content = bridge_find_method(NULL, "", "LevelFilteringNavigationController",
+                                            "UpdateSecondChildControllerContent", 1);
+        get_category = bridge_find_method(NULL, "", "LevelFilteringNavigationController", "get_selectedLevelCategory", 0);
+    }
+    for (int i = 0; i < g_navs.count; i++) {
+        void *nav = il2cpp.gchandle_get_target(g_navs.handles[i]);
+        if (!nav || !AT(nav, 0x158, void *))
+            continue;
+        set_custom_packs(nav);
+        if (!AT(nav, 0x69, uint8_t) || AT(nav, 0x6A, uint8_t) || !update_content || !get_category)
+            continue; // ViewController._isActivated, _isInTransition: shown when Solo opens next
+        Il2CppObject *category = call("get_selectedLevelCategory", get_category, nav, NULL);
+        if (!category)
+            continue;
+        int32_t c = *(int32_t *)il2cpp.object_unbox(category);
+        void *args[1] = {&c};
+        call("UpdateSecondChildControllerContent", update_content, nav, args);
+    }
+}
+
+static void apply_rescan(Library *lib)
+{
+    g_last_scan_us = sceKernelGetProcessTime();
+    if (!g_pack || !can_build()) {
+        library_free(lib);
+        return;
+    }
+    uint64_t t0 = sceKernelGetProcessTime();
+    int *map_level = calloc((size_t)(lib->count ? lib->count : 1), sizeof(int)), built;
+    if (!map_level) {
+        library_free(lib);
+        return;
+    }
+    Il2CppArray *old_levels = AT(g_pack, 0x40, Il2CppArray *);
+    Il2CppArray *levels = build_levels(lib, map_level, &built);
+    int n = array_len(levels), changed = n != array_len(old_levels), removed = 0;
+    for (int i = 0; i < n && !changed; i++)
+        changed = array_at(levels, i) != array_at(old_levels, i);
+    for (int i = 0; i < g_lib->count; i++)
+        removed += g_map_level[i] >= 0 && find_map(lib, g_lib->maps[i].folder) < 0;
+    if (!changed) {
+        free(map_level);
+        library_free(lib);
+        return;
+    }
+    if (n == 0 || !make_pack(levels)) {
+        LOG("levels: reload: %s, keeping the old pack", n == 0 ? "no level could be built" : "no pack");
+        free(map_level);
+        library_free(lib);
+        return;
+    }
+    Library *old_lib = g_lib;
+    int *old_map_level = g_map_level;
+    g_lib = lib;
+    g_map_level = map_level;
+    for (int i = 0; i < g_models.count; i++) {
+        void *model = il2cpp.gchandle_get_target(g_models.handles[i]);
+        if (model)
+            add_pack_to_model(model);
+    }
+    refresh_navs();
+    library_free(old_lib);
+    free(old_map_level);
+    LOG("levels: reload: %d levels (%d maps built, %d removed) in %u ms", n, built, removed,
+        (unsigned)((sceKernelGetProcessTime() - t0) / 1000));
+}
+
+// --- Tick: Zenject MonoKernel.Update, post (every frame, main thread; TickableManager.Update is inlined into it) --
+
+static method0_fn orig_tick;
+
+static void hook_tick(void *self, const MethodInfo *mi)
+{
+    orig_tick(self, mi);
+    if (!g_pack)
+        return; // nothing to reload into before the first pack
+    uint64_t now = sceKernelGetProcessTime();
+    if (now - g_last_poll_us >= RELOAD_POLL_US) {
+        g_last_poll_us = now;
+        if (fs_is_file(CM_RELOAD_REQUEST)) {
+            fs_remove(CM_RELOAD_REQUEST);
+            request_reload(CM_RELOAD_REQUEST);
+        }
+    }
+    Library *lib = library_rescan_take();
+    if (lib)
+        apply_rescan(lib);
+    else if (g_reload_wanted && !library_rescan_running() && library_rescan_start())
+        g_reload_wanted = 0;
 }
 
 // --- H1: Custom Songs setting -------------------------------------------------------------------------------
@@ -1329,6 +1528,7 @@ int levels_install_hooks(void)
                           (void **)&orig_upload_score);
     failed += hook_method("", "NativePS4LeaderboardsHandler", "UploadScore", 2, (void *)hook_handler_upload,
                           (void **)&orig_handler_upload);
+    failed += hook_method("Zenject", "MonoKernel", "Update", 0, (void *)hook_tick, (void **)&orig_tick);
     failed += hook_method("BGLib.Polyglot", "LocalizationModel", "TryGet", 3, (void *)hook_localization_try_get,
                           (void **)&orig_localization_try_get);
     failed += hook_method("", "BeatmapLevelLoader", "LoadBeatmapLevelDataAsync", 3, (void *)hook_load_level_data,

@@ -13,6 +13,8 @@ int fs_is_file(const char *path)
     return stat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
 
+int fs_remove(const char *path) { return remove(path) == 0 ? 0 : -1; }
+
 int fs_read_file(const char *path, char **data, size_t *len)
 {
     FILE *f = fopen(path, "rb");

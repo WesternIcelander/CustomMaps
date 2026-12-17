@@ -31,6 +31,8 @@ int fs_is_file(const char *path)
     return sceKernelStat(path, &st) == 0 && (st.st_mode & S_IFMT_) == S_IFREG_;
 }
 
+int fs_remove(const char *path) { return sceKernelUnlink(path) == 0 ? 0 : -1; }
+
 int fs_read_file(const char *path, char **data, size_t *len)
 {
     OrbisKernelStat st;

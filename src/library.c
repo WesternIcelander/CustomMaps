@@ -11,8 +11,11 @@
 #include "default_cover.h"
 #include "maphash.h"
 
-static Library g_library;
+static Library *g_library;          // the startup scan
 static volatile int g_done;
+static Library *g_rescan;           // a rescan's result, until library_rescan_take
+static volatile int g_rescan_state; // RESCAN_*: one scan at a time (the hash cache file is shared)
+enum { RESCAN_IDLE, RESCAN_RUNNING, RESCAN_DONE };
 
 typedef struct {
     char (*names)[256];
@@ -47,6 +50,8 @@ static int g_cache_count;
 
 static void load_cache(void)
 {
+    g_cache = NULL;
+    g_cache_count = 0; // a rescan loads the file again
     char *text = NULL;
     size_t len = 0;
     if (fs_read_file(CM_HASH_CACHE, &text, &len) != 0)
@@ -80,14 +85,14 @@ static const MapHashHint *cache_find(const char *folder)
     return e ? &e->hint : NULL;
 }
 
-static void save_cache(void)
+static void save_cache(const Library *lib)
 {
-    size_t cap = (size_t)g_library.count * 340 + 1, n = 0;
+    size_t cap = (size_t)lib->count * 340 + 1, n = 0;
     char *text = malloc(cap);
     if (!text)
         return;
-    for (int i = 0; i < g_library.count; i++) {
-        const LibraryMap *m = &g_library.maps[i];
+    for (int i = 0; i < lib->count; i++) {
+        const LibraryMap *m = &lib->maps[i];
         n += (size_t)snprintf(text + n, cap - n, "%016llx\t%s\t%s\n", m->stamp, m->hash, m->folder);
     }
     if (fs_write_file(CM_HASH_CACHE, text, n) != 0)
@@ -105,62 +110,82 @@ static void write_default_cover(void)
         LOG("library: can't write %s", CM_DEFAULT_COVER);
 }
 
-static void *scan_thread(void *arg)
+// Reads every map folder into lib. `what` names the scan in the log ("library" or "library rescan").
+static void scan(Library *lib, const char *what)
 {
     uint64_t t0 = sceKernelGetProcessTime();
-    write_default_cover();
     NameList names = {0};
     int found = fs_list_dirs(CM_LEVELS_DIR, add_name, &names);
     if (found < 0)
-        LOG("library: can't open %s", CM_LEVELS_DIR);
+        LOG("%s: can't open %s", what, CM_LEVELS_DIR);
     if (names.count > 1)
         qsort(names.names, (size_t)names.count, sizeof(*names.names), cmp_names);
 
     load_cache();
-    g_library.maps = calloc((size_t)(names.count ? names.count : 1), sizeof(LibraryMap));
-    g_library.folders = names.count;
-    for (int i = 0; g_library.maps && i < names.count; i++) {
+    lib->maps = calloc((size_t)(names.count ? names.count : 1), sizeof(LibraryMap));
+    lib->folders = names.count;
+    for (int i = 0; lib->maps && i < names.count; i++) {
         char dir[600];
         MapInfo info;
         snprintf(dir, sizeof(dir), "%s/%s", CM_LEVELS_DIR, names.names[i]);
         if (map_read(dir, cache_find(names.names[i]), &info) != 0) {
-            LOG("library: skipped %s: %s", names.names[i], info.error);
+            LOG("%s: skipped %s: %s", what, names.names[i], info.error);
             map_info_free(&info);
             continue;
         }
-        LibraryMap *m = &g_library.maps[g_library.count];
+        LibraryMap *m = &lib->maps[lib->count];
         snprintf(m->folder, sizeof(m->folder), "%s", names.names[i]);
         m->info = info.info;
         m->version_major = info.version_major;
         memcpy(m->hash, info.hash, sizeof(m->hash));
         m->stamp = info.stamp;
-        g_library.hashed += !info.cached;
+        lib->hashed += !info.cached;
         snprintf(m->level_id, sizeof(m->level_id), "custom_level_%s", info.hash);
         // SongCore: a hash that's already taken gets the folder name appended.
-        for (int k = 0; k < g_library.count; k++) {
-            if (strcmp(g_library.maps[k].level_id, m->level_id) == 0) {
+        for (int k = 0; k < lib->count; k++) {
+            if (strcmp(lib->maps[k].level_id, m->level_id) == 0) {
                 snprintf(m->level_id, sizeof(m->level_id), "custom_level_%s_%s", info.hash, m->folder);
-                LOG("library: %s has the same hash as %s, id %s", m->folder, g_library.maps[k].folder, m->level_id);
+                LOG("%s: %s has the same hash as %s, id %s", what, m->folder, lib->maps[k].folder, m->level_id);
                 break;
             }
         }
-        g_library.count++;
+        lib->count++;
     }
     free(names.names);
-    if (g_library.hashed || g_library.count != g_cache_count)
-        save_cache();
+    if (lib->hashed || lib->count != g_cache_count)
+        save_cache(lib);
     free(g_cache);
     g_cache = NULL;
-    g_library.scan_ms = (uint32_t)((sceKernelGetProcessTime() - t0) / 1000);
-    LOG("library: %d maps in %d folders (%d hashed, %d from the cache) in %u ms", g_library.count, g_library.folders,
-        g_library.hashed, g_library.count - g_library.hashed, g_library.scan_ms);
+    g_cache_count = 0;
+    lib->scan_ms = (uint32_t)((sceKernelGetProcessTime() - t0) / 1000);
+    LOG("%s: %d maps in %d folders (%d hashed, %d from the cache) in %u ms", what, lib->count, lib->folders,
+        lib->hashed, lib->count - lib->hashed, lib->scan_ms);
+}
+
+static void *scan_thread(void *arg)
+{
+    write_default_cover();
+    scan(g_library, "library");
     __atomic_store_n(&g_done, 1, __ATOMIC_RELEASE);
+    scePthreadExit(NULL);
+    return NULL;
+}
+
+static void *rescan_thread(void *arg)
+{
+    scan(g_rescan, "library rescan");
+    __atomic_store_n(&g_rescan_state, RESCAN_DONE, __ATOMIC_RELEASE);
     scePthreadExit(NULL);
     return NULL;
 }
 
 void library_scan_start(void)
 {
+    g_library = calloc(1, sizeof(*g_library));
+    if (!g_library) {
+        __atomic_store_n(&g_done, 1, __ATOMIC_RELEASE);
+        return;
+    }
     OrbisPthread thread;
     int rc = scePthreadCreate(&thread, NULL, scan_thread, NULL, "custommaps_scan");
     if (rc != 0) {
@@ -176,5 +201,47 @@ const Library *library_wait(uint32_t timeout_ms)
             return NULL;
         sceKernelUsleep(10 * 1000);
     }
-    return &g_library;
+    return g_library;
+}
+
+int library_rescan_start(void)
+{
+    if (!__atomic_load_n(&g_done, __ATOMIC_ACQUIRE) || g_rescan_state != RESCAN_IDLE)
+        return 0;
+    g_rescan = calloc(1, sizeof(*g_rescan));
+    if (!g_rescan)
+        return 0;
+    g_rescan_state = RESCAN_RUNNING;
+    OrbisPthread thread;
+    int rc = scePthreadCreate(&thread, NULL, rescan_thread, NULL, "custommaps_rescan");
+    if (rc != 0) {
+        LOG("library: scePthreadCreate (rescan) failed: 0x%x", rc);
+        free(g_rescan);
+        g_rescan = NULL;
+        g_rescan_state = RESCAN_IDLE;
+        return 0;
+    }
+    return 1;
+}
+
+int library_rescan_running(void) { return __atomic_load_n(&g_rescan_state, __ATOMIC_ACQUIRE) == RESCAN_RUNNING; }
+
+Library *library_rescan_take(void)
+{
+    if (__atomic_load_n(&g_rescan_state, __ATOMIC_ACQUIRE) != RESCAN_DONE)
+        return NULL;
+    Library *lib = g_rescan;
+    g_rescan = NULL;
+    __atomic_store_n(&g_rescan_state, RESCAN_IDLE, __ATOMIC_RELEASE);
+    return lib;
+}
+
+void library_free(Library *lib)
+{
+    if (!lib)
+        return;
+    for (int i = 0; i < lib->count; i++)
+        free(lib->maps[i].info);
+    free(lib->maps);
+    free(lib);
 }
