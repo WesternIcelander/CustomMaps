@@ -15,7 +15,7 @@ Background, decisions and reasoning so far: `HANDOFF.md`. This file replaces its
 | Versions | ✅ Known from FPFCMode (see Environment) |
 | Game dump, IL2CPP dump, build image, console access | ✅ Shared with FPFCMode, nothing to redo |
 | Recon | ✅ Step 1 done: `docs/ps4-custom-levels.md` (summary + hook set) and `docs/recon/` (details) |
-| Plugin code | ✅ Steps 2–6: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio. Step 7 is next |
+| Plugin code | ✅ Steps 2–7: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels. Step 8 is next |
 
 ## Environment
 
@@ -146,10 +146,15 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
    `SongPreviewPlayer.CrossfadeTo` (`src/probe.c`): Art Of The Devil (v2, 120.75 s, from 53 s for 10 s), Accelerate
    (non-ASCII folder, 252 s, from 73.6 s for 17 s) and 15 Minutes (v4, 48 kHz, 193.4 s, from 36.4 s), each with the
    start and length from its Info.dat. The full song is part of step 7.
-7. **Play a level.** H4 + H5 (level data from `FileSystemBeatmapLevelData` via the loader cache). Done when maps in v2, v3
-   and v4 format each play to the end (No Fail, through FPFC), with notes, walls, lights and the full song in sync, plus
-   the 90Degree map. Also fixes the detail view's "Error loading data." (duration, notes, NPS) and maps the Info.dat
-   color schemes (step 4 passes `null`).
+7. ✅ **Play a level.** Done 2026-12-17. H4 + H5 (pre-hooks on `BeatmapLevelLoader.LoadBeatmapLevelDataAsync` /
+   `CheckBeatmapLevelDataExistsAsync`) put a `FileSystemBeatmapLevelData` (as PC builds it from v2/v4 Info.dat: beatmap
+   and lightshow paths per difficulty, song as `file:///` URI, v4 audio data path) into the loader's LRU cache under the
+   level id, so the game takes it from there. The detail view shows NPS, notes, walls and lights instead of "Error loading
+   data.". Played to the end with No Fail through FPFC, notes, walls, lights and song running to the level's length:
+   Art Of The Devil (v2 Info, 2.0.0 beatmap), I Know You Want Me (v3.2 beatmaps, v2 color scheme), Spiderwebs (v4 Info
+   and beatmaps, v4 color scheme) and Working for the Weekend on 90 Degree. Info.dat color schemes are mapped per
+   difficulty (v2 `_colorSchemes` / v4 `colorSchemes` with HTML colors); I Know You Want Me plays in its purple and
+   yellow scheme.
 8. **Lawless and Lightshow** (decision 9). Register both characteristics the way SongCore does on PC: new
    `BeatmapCharacteristicSO`s (`ScriptableObject.CreateInstance`) with serialized names `Lawless` / `Lightshow`, icon,
    name and description, sorting order after the built-in ones, no rotation, added to `BeatmapCharacteristicCollection`

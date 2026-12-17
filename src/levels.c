@@ -9,6 +9,7 @@
 #include "levels.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <orbis/libkernel.h>
@@ -144,8 +145,9 @@ static void hook_sprite_loader_ctor(void *self, void *load, void *destroy, int32
 static struct {
     int resolved, ok;
     Il2CppClass *string, *level, *basic_data, *basic_data_dict, *pack, *repository, *preview, *v4_save_data;
+    Il2CppClass *level_data, *file_beatmap, *file_beatmap_dict, *color_scheme;
     const MethodInfo *deserialize_v2, *deserialize_object, *migrate_v4, *characteristic_by_name, *environment_by_name,
-        *dict_add;
+        *dict_add, *file_beatmap_dict_add, *color_from_html;
     void *json_settings; // JsonSettings.readableWithDefault
 } R;
 
@@ -167,6 +169,18 @@ static int resolve(void)
     R.dict_add = R.basic_data_dict ? il2cpp.class_get_method_from_name(R.basic_data_dict, "TryAdd", 2) : NULL;
     if (!R.dict_add)
         R.dict_add = method_of(R.basic_data_dict, "Add", 2);
+    R.level_data = bridge_find_class(NULL, "", "FileSystemBeatmapLevelData");
+    R.file_beatmap = bridge_find_class(NULL, "", "FileDifficultyBeatmap");
+    // Dictionary<(BeatmapCharacteristicSO, BeatmapDifficulty), FileDifficultyBeatmap>
+    f = R.level_data ? il2cpp.class_get_field_from_name(R.level_data, "_difficultyBeatmaps") : NULL;
+    R.file_beatmap_dict = f ? il2cpp.class_from_type(il2cpp.field_get_type(f)) : NULL;
+    R.file_beatmap_dict_add = R.file_beatmap_dict ? il2cpp.class_get_method_from_name(R.file_beatmap_dict, "TryAdd", 2) : NULL;
+    if (!R.file_beatmap_dict_add)
+        R.file_beatmap_dict_add = method_of(R.file_beatmap_dict, "Add", 2);
+    R.color_scheme = bridge_find_class(NULL, "", "ColorScheme");
+    static const char *color_ns[] = {"", "BGLib.JsonExtension", "BGLib.UnityExtension", "BGLib.DotnetExtension"};
+    for (size_t i = 0; i < sizeof(color_ns) / sizeof(color_ns[0]) && !R.color_from_html; i++)
+        R.color_from_html = bridge_find_method(NULL, color_ns[i], "ColorExtensions", "GetColorFromHtmlString", 1);
     R.deserialize_v2 = bridge_find_method(NULL, "", "StandardLevelInfoSaveData", "DeserializeFromJSONString", 1);
     // JsonConvert.DeserializeObject(string, Type, JsonSerializerSettings): the name lookup finds another overload.
     R.deserialize_object = bridge_find_method_rva(NULL, "Newtonsoft.Json", "JsonConvert", 0x020B4C60);
@@ -191,6 +205,10 @@ static int resolve(void)
         {"GetBeatmapCharacteristicBySerializedName", R.characteristic_by_name},
         {"GetEnvironmentInfoBySerializedName", R.environment_by_name},
         {"JsonSettings.readableWithDefault", R.json_settings},
+        {"FileSystemBeatmapLevelData", R.level_data}, {"FileDifficultyBeatmap", R.file_beatmap},
+        {"FileSystemBeatmapLevelData._difficultyBeatmaps type", R.file_beatmap_dict},
+        {"Dictionary.TryAdd/Add (level data)", R.file_beatmap_dict_add}, {"ColorScheme", R.color_scheme},
+        {"ColorExtensions.GetColorFromHtmlString", R.color_from_html},
     };
     R.ok = 1;
     for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); i++) {
@@ -286,12 +304,73 @@ static int difficulty_from_name(Il2CppString *name)
     return -1;
 }
 
+// --- Color schemes (PC CreateBeatmapLevelFromV3/V4) ---
+
+typedef struct { float r, g, b, a; } Color;
+
+static void *new_color_scheme(Il2CppString *name, uint8_t override_notes, Color saber_a, Color saber_b,
+                              uint8_t override_lights, Color env0, Color env1, Color env0_boost, Color env1_boost,
+                              Color obstacles)
+{
+    uint8_t yes = 1, no = 0;
+    Color white = {1, 1, 1, 1};
+    void *args[17] = {name, name, &yes, name, &no, &override_notes, &saber_a, &saber_b, &override_lights, &env0, &env1,
+                      &white, &yes, &env0_boost, &env1_boost, &white, &obstacles};
+    return new_object(R.color_scheme, 17, args);
+}
+
+// v2: BeatmapLevelColorSchemeSaveData { bool useOverride; PlayerSaveData.ColorScheme colorScheme }, or NULL.
+static void *color_scheme_v2(void *save)
+{
+    void *c = save && AT(save, 0x10, uint8_t) ? AT(save, 0x18, void *) : NULL;
+    if (!c)
+        return NULL;
+    return new_color_scheme(AT(c, 0x10, Il2CppString *), 1, AT(c, 0x18, Color), AT(c, 0x28, Color), 1,
+                            AT(c, 0x38, Color), AT(c, 0x48, Color), AT(c, 0x68, Color), AT(c, 0x78, Color),
+                            AT(c, 0x58, Color));
+}
+
+static Color html_color(Il2CppString *s)
+{
+    Color c = {0, 0, 0, 1};
+    void *args[1] = {s};
+    Il2CppObject *r = call("GetColorFromHtmlString", R.color_from_html, NULL, args);
+    if (r)
+        c = *(Color *)il2cpp.object_unbox(r);
+    return c;
+}
+
+// v4: BeatmapLevelSaveData.ColorScheme, colors as HTML strings.
+static void *color_scheme_v4(void *c)
+{
+    if (!c)
+        return NULL;
+    return new_color_scheme(AT(c, 0x10, Il2CppString *), AT(c, 0x18, uint8_t), html_color(AT(c, 0x20, Il2CppString *)),
+                            html_color(AT(c, 0x28, Il2CppString *)), AT(c, 0x38, uint8_t),
+                            html_color(AT(c, 0x40, Il2CppString *)), html_color(AT(c, 0x48, Il2CppString *)),
+                            html_color(AT(c, 0x50, Il2CppString *)), html_color(AT(c, 0x58, Il2CppString *)),
+                            html_color(AT(c, 0x30, Il2CppString *)));
+}
+
+#define MAX_COLOR_SCHEMES 16
+
+// The level's color schemes into out[] (NULL where a v2 entry doesn't override). Returns the count.
+static int read_color_schemes(Il2CppArray *list, int v4, void **out)
+{
+    int n = array_len(list) < MAX_COLOR_SCHEMES ? array_len(list) : MAX_COLOR_SCHEMES;
+    for (int i = 0; i < n; i++)
+        out[i] = v4 ? color_scheme_v4(array_at(list, i)) : color_scheme_v2(array_at(list, i));
+    return n;
+}
+
 // What one level is built from, read from either Info.dat version.
 typedef struct LevelParts {
     Il2CppString *song_name, *song_sub_name, *song_author, *cover_file, *preview_file;
     Il2CppArray *mappers, *lighters;
     float bpm, lufs, song_time_offset, preview_start, preview_duration, song_duration;
     void *dict; // Dictionary<(BeatmapCharacteristicSO, BeatmapDifficulty), BeatmapBasicData>
+    void *color_schemes[MAX_COLOR_SCHEMES];
+    int n_color_schemes, color_scheme_uses;
     int difficulties;
     char skipped[256]; // difficulties of characteristics the game doesn't have
 } LevelParts;
@@ -305,10 +384,13 @@ static void note_skipped(LevelParts *p, Il2CppString *characteristic_name, int c
 }
 
 static void add_basic_data(LevelParts *p, void *ch, int difficulty, float njs, float offset, Il2CppString *env,
-                           Il2CppArray *mappers, Il2CppArray *lighters)
+                           int color_scheme_idx, Il2CppArray *mappers, Il2CppArray *lighters)
 {
     int32_t zero = 0;
-    void *color_scheme = NULL; // color schemes: step 7
+    void *color_scheme = color_scheme_idx >= 0 && color_scheme_idx < p->n_color_schemes ? p->color_schemes[color_scheme_idx]
+                                                                                          : NULL;
+    if (color_scheme)
+        p->color_scheme_uses++;
     void *args[10] = {&njs, &offset, &env, color_scheme, &zero, &zero, &zero, &zero, mappers, lighters};
     void *data = new_object(R.basic_data, 10, args);
     if (!data)
@@ -388,7 +470,8 @@ static void read_v2(LevelParts *p, void *sd)
             int env_idx = use_list ? AT(d, 0x34, int32_t) : AT(ch, 0x44, uint8_t) ? 1 : 0; // containsRotationEvents
             Il2CppString *env = env_idx >= 0 && env_idx < n_envs ? envs[env_idx]
                                                                   : environment_name(NULL, DEFAULT_ENVIRONMENT);
-            add_basic_data(p, ch, difficulty, AT(d, 0x28, float), AT(d, 0x2C, float), env, none, none);
+            add_basic_data(p, ch, difficulty, AT(d, 0x28, float), AT(d, 0x2C, float), env, AT(d, 0x30, int32_t), none,
+                           none);
         }
     }
 }
@@ -452,20 +535,18 @@ static void read_v4(LevelParts *p, void *sd)
         int env_idx = AT(d, 0x30, int32_t);
         Il2CppString *env = env_idx >= 0 && env_idx < n_envs ? envs[env_idx]
                                                               : environment_name(NULL, DEFAULT_ENVIRONMENT);
-        add_basic_data(p, ch, difficulty, AT(d, 0x38, float), AT(d, 0x3C, float), env, string_array(mappers, nm),
-                       string_array(lighters, nl));
+        add_basic_data(p, ch, difficulty, AT(d, 0x38, float), AT(d, 0x3C, float), env, AT(d, 0x34, int32_t),
+                       string_array(mappers, nm), string_array(lighters, nl));
     }
     p->mappers = string_array(all_mappers, n_mappers);
     p->lighters = string_array(all_lighters, n_lighters);
 }
 
-// One map -> BeatmapLevel, or NULL (logged). PC CustomLevelLoader.LoadBeatmapLevelAsync.
-static void *build_level(const LibraryMap *map)
+// Info.dat -> StandardLevelInfoSaveData (2.x) or BeatmapLevelSaveData (4.x, migrated), kept; NULL if unreadable.
+static void *read_save_data(const LibraryMap *map, int *v4_out)
 {
-    LevelParts p;
-    memset(&p, 0, sizeof(p));
     Il2CppString *json = keep(str(map->info));
-    int v4 = map->version_major >= 4;
+    int v4 = *v4_out = map->version_major >= 4;
     void *sd;
     if (!v4) {
         void *args[1] = {json};
@@ -475,8 +556,26 @@ static void *build_level(const LibraryMap *map)
         sd = keep(call("JsonConvert.DeserializeObject", R.deserialize_object, NULL, args));
     }
     if (!sd) {
-        LOG("levels: skipped %s: Info.dat %s can't be read", map->folder,
+        LOG("levels: %s: Info.dat %s can't be read", map->folder,
             map->version_major < 0 ? "(no version)" : v4 ? "4.x" : "2.x");
+        return NULL;
+    }
+    if (v4) {
+        void *args[1] = {sd};
+        call("MigrateBeatmapLevelSaveData", R.migrate_v4, NULL, args);
+    }
+    return sd;
+}
+
+// One map -> BeatmapLevel, or NULL (logged). PC CustomLevelLoader.LoadBeatmapLevelAsync.
+static void *build_level(const LibraryMap *map)
+{
+    LevelParts p;
+    memset(&p, 0, sizeof(p));
+    int v4;
+    void *sd = read_save_data(map, &v4);
+    if (!sd) {
+        LOG("levels: skipped %s", map->folder);
         return NULL;
     }
 
@@ -489,13 +588,11 @@ static void *build_level(const LibraryMap *map)
         return NULL;
     }
 
-    if (v4) {
-        void *args[1] = {sd};
-        call("MigrateBeatmapLevelSaveData", R.migrate_v4, NULL, args);
-    }
     p.dict = keep(new_object(R.basic_data_dict, 0, NULL));
     if (!p.dict)
         return NULL;
+    p.n_color_schemes = read_color_schemes(v4 ? AT(sd, 0x70, Il2CppArray *) : AT(sd, 0x78, Il2CppArray *), v4,
+                                           p.color_schemes);
     if (v4)
         read_v4(&p, sd);
     else
@@ -530,11 +627,150 @@ static void *build_level(const LibraryMap *map)
     void *level = new_object(R.level, 17, args);
     if (level) {
         char name[160], author[160];
-        LOG("levels: %s: %s '%s' by '%s', %d difficulties, Info.dat %s%s%s", map->folder, map->level_id,
-            utf8(p.song_name, name, sizeof(name)), utf8(p.song_author, author, sizeof(author)), p.difficulties,
+        char colors[48] = "";
+        if (p.color_scheme_uses)
+            snprintf(colors, sizeof(colors), ", %d with a color scheme", p.color_scheme_uses);
+        LOG("levels: %s: %s '%s' by '%s', %d difficulties%s, Info.dat %s%s%s", map->folder, map->level_id,
+            utf8(p.song_name, name, sizeof(name)), utf8(p.song_author, author, sizeof(author)), p.difficulties, colors,
             v4 ? "4.x" : "2.x", p.skipped[0] ? ", skipped " : "", p.skipped);
     }
     return level;
+}
+
+// --- Level data: the map's files, for playing it and for the detail view (PC CreateBeatmapLevelDataFromV3/V4) ---
+
+// .NET Path.Join(folder, name): the folder alone if name is empty.
+static Il2CppString *join(const char *folder, Il2CppString *name)
+{
+    char n[512], path[1024];
+    utf8(name, n, sizeof(n));
+    snprintf(path, sizeof(path), n[0] ? "%s/%s" : "%s", folder, n);
+    return str(path);
+}
+
+static void add_file_beatmap(void *dict, void *ch, int difficulty, Il2CppString *beatmap, Il2CppString *lightshow)
+{
+    void *args[2] = {beatmap, lightshow};
+    void *fb = new_object(R.file_beatmap, 2, args);
+    if (!fb)
+        return;
+    struct { void *characteristic; int32_t difficulty; int32_t pad; } key = {ch, difficulty, 0};
+    void *add_args[2] = {&key, fb};
+    call("Dictionary.TryAdd (level data)", R.file_beatmap_dict_add, dict, add_args);
+}
+
+static void *build_level_data(const LibraryMap *map)
+{
+    int v4;
+    void *sd = read_save_data(map, &v4);
+    void *dict = sd ? keep(new_object(R.file_beatmap_dict, 0, NULL)) : NULL;
+    if (!dict)
+        return NULL;
+    char folder[600], song[512], song_path[1024];
+    snprintf(folder, sizeof(folder), "%s/%s", CM_LEVELS_DIR, map->folder);
+    Il2CppString *name, *audio_data;
+    int n = 0;
+    if (!v4) {
+        name = AT(sd, 0x18, Il2CppString *);
+        utf8(AT(sd, 0x50, Il2CppString *), song, sizeof(song)); // _songFilename
+        audio_data = str("");
+        Il2CppArray *sets = AT(sd, 0x80, Il2CppArray *);
+        for (int i = 0; i < array_len(sets); i++) {
+            void *set = array_at(sets, i), *ch = characteristic(AT(set, 0x10, Il2CppString *));
+            Il2CppArray *diffs = AT(set, 0x18, Il2CppArray *);
+            for (int j = 0; ch && j < array_len(diffs); j++) {
+                void *d = array_at(diffs, j);
+                int difficulty = difficulty_from_name(AT(d, 0x10, Il2CppString *));
+                if (difficulty >= 0) {
+                    add_file_beatmap(dict, ch, difficulty, join(folder, AT(d, 0x20, Il2CppString *)), str(""));
+                    n++;
+                }
+            }
+        }
+    } else {
+        name = AT(sd, 0x18, Il2CppString *);                    // song.title
+        utf8(AT(sd, 0x30, Il2CppString *), song, sizeof(song)); // audio.songFilename
+        audio_data = join(folder, AT(sd, 0x40, Il2CppString *)); // audio.audioDataFilename
+        Il2CppArray *diffs = AT(sd, 0x78, Il2CppArray *);
+        for (int i = 0; i < array_len(diffs); i++) {
+            void *d = array_at(diffs, i), *ch = characteristic(AT(d, 0x10, Il2CppString *));
+            int difficulty = ch ? difficulty_from_name(AT(d, 0x18, Il2CppString *)) : -1;
+            if (difficulty >= 0) {
+                add_file_beatmap(dict, ch, difficulty, join(folder, AT(d, 0x48, Il2CppString *)),
+                                 join(folder, AT(d, 0x40, Il2CppString *)));
+                n++;
+            }
+        }
+    }
+    // The song goes through AudioClipAsyncLoader -> MediaAsyncLoader, so it needs a file:/// URI.
+    snprintf(song_path, sizeof(song_path), "%s/%s", folder, song);
+    char uri[2048];
+    memcpy(uri, "file://", 7);
+    uri_escape(song_path, uri + 7, sizeof(uri) - 7);
+    void *args[4] = {name, str(uri), audio_data, dict};
+    void *data = new_object(R.level_data, 4, args);
+    if (data)
+        LOG("levels: level data for %s: %d difficulties", map->folder, n);
+    return data;
+}
+
+// The pack's levels and their maps, in the same order.
+static const LibraryMap **g_level_maps;
+static int g_level_count;
+
+static const LibraryMap *map_for_level_id(Il2CppString *id)
+{
+    char buf[320];
+    utf8(id, buf, sizeof(buf));
+    if (strncmp(buf, "custom_level_", 13) != 0)
+        return NULL;
+    for (int i = 0; i < g_level_count; i++)
+        if (strcmp(g_level_maps[i]->level_id, buf) == 0)
+            return g_level_maps[i];
+    return NULL;
+}
+
+// --- H4 / H5: BeatmapLevelLoader.LoadBeatmapLevelDataAsync / CheckBeatmapLevelDataExistsAsync, pre ---------------
+// Both look in _loadedBeatmapLevelDataCache (+0x18) first and only then go to asset bundles. For our levels, put a
+// FileSystemBeatmapLevelData in the cache first; the original then returns it from there.
+
+typedef void *(*level_task_fn)(void *self, void *level, int32_t version, void *cancellation_token, const MethodInfo *mi);
+static level_task_fn orig_load_level_data, orig_check_level_data;
+
+static void seed_cache(void *loader, void *level)
+{
+    if (!g_level_count || !level)
+        return;
+    Il2CppString *id = AT(level, 0x18, Il2CppString *); // BeatmapLevel.levelID
+    const LibraryMap *map = map_for_level_id(id);
+    void *cache = map ? AT(loader, 0x18, void *) : NULL;
+    if (!cache)
+        return;
+    static const MethodInfo *is_in_cache, *add;
+    if (!is_in_cache) {
+        is_in_cache = method_of(bridge_object_class(cache), "IsInCache", 1);
+        add = method_of(bridge_object_class(cache), "Add", 2);
+    }
+    void *args[2] = {id, NULL};
+    Il2CppObject *in = call("LRUCache.IsInCache", is_in_cache, cache, args);
+    if (!in || *(uint8_t *)il2cpp.object_unbox(in))
+        return;
+    args[1] = build_level_data(map);
+    if (args[1])
+        call("LRUCache.Add", add, cache, args);
+    release_kept();
+}
+
+static void *hook_load_level_data(void *self, void *level, int32_t version, void *ct, const MethodInfo *mi)
+{
+    seed_cache(self, level);
+    return orig_load_level_data(self, level, version, ct, mi);
+}
+
+static void *hook_check_level_data(void *self, void *level, int32_t version, void *ct, const MethodInfo *mi)
+{
+    seed_cache(self, level);
+    return orig_check_level_data(self, level, version, ct, mi);
 }
 
 // --- The pack ----------------------------------------------------------------------------------------------------
@@ -565,13 +801,17 @@ static void *build_pack(void *levels_model)
     uint64_t t0 = sceKernelGetProcessTime();
     Il2CppArray *all = il2cpp.array_new(R.level, (uintptr_t)lib->count);
     uint32_t all_root = il2cpp.gchandle_new((Il2CppObject *)all, false);
+    g_level_maps = calloc((size_t)lib->count, sizeof(*g_level_maps));
     int n = 0;
-    for (int i = 0; i < lib->count; i++) {
+    for (int i = 0; i < lib->count && g_level_maps; i++) {
         void *level = build_level(&lib->maps[i]);
-        if (level)
+        if (level) {
+            g_level_maps[n] = &lib->maps[i];
             bridge_array_set_ref(all, (uintptr_t)n++, level);
+        }
         release_kept();
     }
+    g_level_count = n;
     Il2CppArray *levels = il2cpp.array_new(R.level, (uintptr_t)n);
     for (int i = 0; i < n; i++)
         bridge_array_set_ref(levels, (uintptr_t)i, array_at(all, i));
@@ -725,6 +965,10 @@ int levels_install_hooks(void)
                           (void **)&orig_load_all_packs);
     failed += hook_method("", "LevelFilteringNavigationController", "SetupBeatmapLevelPacks", 0,
                           (void *)hook_setup_packs, (void **)&orig_setup_packs);
+    failed += hook_method("", "BeatmapLevelLoader", "LoadBeatmapLevelDataAsync", 3, (void *)hook_load_level_data,
+                          (void **)&orig_load_level_data);
+    failed += hook_method("", "BeatmapLevelLoader", "CheckBeatmapLevelDataExistsAsync", 3, (void *)hook_check_level_data,
+                          (void **)&orig_check_level_data);
     LOG("level hooks installed, %d failed", failed);
     return failed;
 }
