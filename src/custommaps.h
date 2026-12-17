@@ -6,19 +6,27 @@
 // (sceKernelDlsym on the loaded module). Plugins load in plugins.ini order, so call it once the game runs (or retry
 // later) rather than in plugin_load if your plugin may load first. All functions are safe to call from any thread.
 //
-// Reload: write any content to /data/beatsaber/custommaps/reload. CustomMaps deletes it within a second, rescans
-// /data/beatsaber/CustomLevels and updates the Custom Levels list. During game start (until the Custom Levels pack
-// is built, ~15 s) the file waits; it is handled right after.
+// Reload: after adding, changing or removing maps in /data/beatsaber/CustomLevels, a plugin calls
+// custommaps_request_reload (below): CustomMaps rescans the folder and updates the Custom Levels list. Tools outside
+// the console (e.g. an upload over FTP) write any content to /data/beatsaber/custommaps/reload instead, which
+// CustomMaps checks once a second and deletes. During game start (until the Custom Levels pack is built, ~15 s) a
+// request waits; it is handled right after.
 
 #include <stddef.h>
 #include <string.h>
 #include <orbis/libkernel.h>
 
 // The version of this interface the installed CustomMaps offers (custommaps_api_version). Version 1: everything
-// below. Check it before using what a later version adds.
-#define CUSTOMMAPS_API_VERSION 1
+// below except what is marked with a later version. Check it before using what a later version adds.
+#define CUSTOMMAPS_API_VERSION 2
 int custommaps_api_version(void);
 typedef int (*custommaps_api_version_fn)(void);
+
+// (Version 2.) Asks CustomMaps to rescan /data/beatsaber/CustomLevels and update the Custom Levels list, on the
+// game's main thread within a frame (the rescan itself takes about half a second; unchanged maps come from the hash
+// cache). Any thread; requests made before the rescan starts count as one. Returns 0.
+int custommaps_request_reload(void);
+typedef int (*custommaps_request_reload_fn)(void);
 
 // Registers a capability: something a map can require in its difficulty's _requirements, named exactly as on PC
 // (SongCore Collections.RegisterCapability), e.g. "Chroma". A difficulty that requires a capability nobody

@@ -1378,8 +1378,6 @@ static void hook_setup_packs(void *self, const MethodInfo *mi)
 static int g_reload_wanted;
 static uint64_t g_last_scan_us, g_last_poll_us;
 
-void levels_request_reload(const char *why) { request_reload(why); }
-
 static void request_reload(const char *why)
 {
     if (why) {
@@ -1466,11 +1464,21 @@ static void apply_rescan(Library *lib)
 
 static method0_fn orig_tick;
 
+static volatile int g_api_reload; // custommaps_request_reload was called
+
+int custommaps_request_reload(void)
+{
+    __atomic_store_n(&g_api_reload, 1, __ATOMIC_RELEASE);
+    return 0;
+}
+
 static void hook_tick(void *self, const MethodInfo *mi)
 {
     orig_tick(self, mi);
     if (!g_pack)
         return; // nothing to reload into before the first pack
+    if (__atomic_exchange_n(&g_api_reload, 0, __ATOMIC_ACQ_REL))
+        request_reload("custommaps_request_reload");
     uint64_t now = sceKernelGetProcessTime();
     if (now - g_last_poll_us >= RELOAD_POLL_US) {
         g_last_poll_us = now;
@@ -1928,8 +1936,8 @@ static void check_exports(void)
     custommaps_json_root_fn root = (custommaps_json_root_fn)custommaps_find("custommaps_json_root");
     custommaps_json_get_fn get = (custommaps_json_get_fn)custommaps_find("custommaps_json_get");
     custommaps_json_free_fn free_json = (custommaps_json_free_fn)custommaps_find("custommaps_json_free");
-    if (!version || !sha1 || !parse || !root || !get || !free_json) {
-        LOG("levels: exports: some of API version 1 not found");
+    if (!version || !sha1 || !parse || !root || !get || !free_json || !custommaps_find("custommaps_request_reload")) {
+        LOG("levels: exports: some of API version 2 not found");
         return;
     }
     char hex[41], err[64] = "";

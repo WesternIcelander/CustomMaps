@@ -256,6 +256,9 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
       of a folder), `custommaps_has_hash` (in the library at the last scan), `custommaps_sha1_hex`, and JSON
       (`custommaps_json_parse/free/root/get` over json.c, read-only `CmJsonNode` tree). Checked at startup through
       `custommaps_find`, as another plugin would (`src/api.c`).
+    - **API version 2** (Siggi, 2026-12-17: plugins request a reload by calling, not by writing a file):
+      `custommaps_request_reload()` sets a flag the per-frame tick picks up, with no disk access. The reload file
+      stays for tools outside the console (an upload over FTP). Reload songs uses the call.
     - Open: the buttons are the Practice button's style (small text, underlined). A boxed style or a "Mods" title,
       and settings pages per mod, if wanted.
 

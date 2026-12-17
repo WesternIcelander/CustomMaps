@@ -441,7 +441,7 @@ void *custommaps_menu_flow_coordinator(void) { return g_main_flow && alive(g_mai
 static void reload_songs(void *context)
 {
     (void)context;
-    levels_request_reload("Reload songs pressed");
+    custommaps_request_reload(); // the same path as other plugins
 }
 
 static int hook(const char *klass, const char *method, int argc, void *replacement, void **orig)
