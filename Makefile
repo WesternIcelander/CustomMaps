@@ -24,10 +24,11 @@ GIT_REV     := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)$(
 GIT_REV     := $(GIT_REV)+shared-$(shell git -C $(SHARED) rev-parse --short HEAD 2>/dev/null || echo unknown)$(shell git -C $(SHARED) diff --quiet 2>/dev/null || echo -dirty)
 
 DEBUG ?= 0
+PROBES ?= 0
 CFLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -c -O2 -Wall -Wextra -Wno-unused-parameter \
           -fcolor-diagnostics -MMD -MP \
           -isysroot $(TOOLCHAIN) -isystem $(TOOLCHAIN)/include -I$(GH_SDK)/include -Isrc -I$(SHARED) \
-          -DCM_DEBUG=$(DEBUG) -DCM_VERSION=$(VERSION) -DCM_GIT_REV=\"$(GIT_REV)\"
+          -DCM_DEBUG=$(DEBUG) -DCM_PROBES=$(PROBES) -DCM_VERSION=$(VERSION) -DCM_GIT_REV=\"$(GIT_REV)\"
 LIBS    := -lSceLibcInternal -lGoldHEN_Hook -lkernel -lSceSysmodule -lm
 LDFLAGS := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x -e _init --eh-frame-hdr \
            -L$(TOOLCHAIN)/lib -L$(GH_SDK) $(LIBS)

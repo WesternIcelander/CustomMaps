@@ -15,7 +15,7 @@ Background, decisions and reasoning so far: `HANDOFF.md`. This file replaces its
 | Versions | ✅ Known from FPFCMode (see Environment) |
 | Game dump, IL2CPP dump, build image, console access | ✅ Shared with FPFCMode, nothing to redo |
 | Recon | ✅ Step 1 done: `docs/ps4-custom-levels.md` (summary + hook set) and `docs/recon/` (details) |
-| Plugin code | ✅ Step 2: skeleton + runtime checks done on the console. Step 3 is next |
+| Plugin code | ✅ Steps 2–3: skeleton, runtime checks, Custom Songs tab. Step 4 is next |
 
 ## Environment
 
@@ -109,8 +109,13 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
      and `PSVRDeviceManager.Tick`. The bridge also gained `bridge_invoke` (runtime_invoke, exceptions as text),
      `object_new`, static fields and UTF-8 strings (`498ec20`). **Not pushed to GitHub yet.**
    - Loads and runs with and without `fpfc.prx` in `plugins.ini`.
-3. **Custom Songs tab.** H1 (and H3 with an empty pack list). Done when the tab shows in Solo and the game survives
-   opening it.
+3. ✅ **Custom Songs tab.** Done 2026-12-17. H1 in `src/levels.c` (`_customLevelsEnabled` 0 → 1 before
+   `InstallBindings`). Solo's category row now has four icons. Clicking the second (Custom Levels) shows "You don't have any
+   custom songs." and switching between categories works. H3 wasn't needed for the empty tab: the inlined null result is
+   handled. Multiplayer keeps its hard `false`. The heavy step 2 probes (I/O, media) now need `docker/build.sh PROBES=1`
+   (run `make clean` when switching); the settings, characteristics and category logs stay on.
+   - With FPFC, the category cells have no labels in the command socket's `ui` list. In order, `click` ids are Music Packs,
+     Custom Levels, Favorites, All (11–14 on the Solo screen in this run; re-check with `ui`).
 4. **Metadata.** Scan, ids, Info.dat v2 and v4, build `BeatmapLevel`s and the pack, H2 + H3. Done when the test maps appear
    with name, author, BPM and difficulties, and selecting one doesn't crash. Every skipped map is logged with the reason.
 5. **Cover images.** Done when covers show in the list and the detail view. Missing or broken cover → default cover.

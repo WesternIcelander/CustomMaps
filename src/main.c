@@ -11,6 +11,7 @@
 #include "bridge/il2cpp_bridge.h"
 #include "game.h"
 #include "log.h"
+#include "levels.h"
 #include "probe.h"
 #include "scan.h"
 
@@ -31,7 +32,7 @@ static volatile int g_hooks_failed = -1;
 // Runs on the game's main thread right after il2cpp_init returns, before any managed code.
 static void on_runtime_ready(void)
 {
-    g_hooks_failed = probe_install_hooks();
+    g_hooks_failed = levels_install_hooks() + probe_install_hooks();
 }
 
 // Name lookup vs the offline dump, for every game method the loader relies on.
@@ -68,7 +69,7 @@ static void *attr_entry main_thread(void *arg)
 
     LOG("game method lookups:");
     int bad = check_game_methods();
-    LOG("game method lookups: %d bad, probe hooks: %d failed", bad, g_hooks_failed);
+    LOG("game method lookups: %d bad, hooks: %d failed", bad, g_hooks_failed);
 
     scan_log_native(CM_LEVELS_DIR);
     notify("CustomMaps: %s", (bad || g_hooks_failed) ? "problems (see custommaps.log)" : "ready");

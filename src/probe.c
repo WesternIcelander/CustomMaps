@@ -1,5 +1,6 @@
-// Step 2 runtime checks (docs/ps4-custom-levels.md, "To verify on the console"). Log only: every hook
-// calls the original and changes nothing in the game.
+// Step 2 runtime checks (docs/ps4-custom-levels.md, "Verified on the console"). Log only: every hook calls the
+// original and changes nothing in the game. Always on: settings, characteristics, environments, category control.
+// With PROBES=1 (make): System.IO, Info.dat parsing and media loading on the test maps.
 
 #include "probe.h"
 
@@ -141,16 +142,7 @@ static void hook_env_ctor(void *self, void *infos, const MethodInfo *mi)
         LOG("probe:   %s", line);
 }
 
-// --- Custom Songs setting: CustomLevelsSettingsAsyncInstaller.InstallBindings ----------------------------
-
 typedef void (*method0_fn)(void *self, const MethodInfo *mi);
-static method0_fn orig_install_bindings;
-
-static void hook_install_bindings(void *self, const MethodInfo *mi)
-{
-    LOG("probe: CustomLevelsSettingsAsyncInstaller.InstallBindings: _customLevelsEnabled=%d", *((uint8_t *)self + 0x28));
-    orig_install_bindings(self, mi);
-}
 
 // --- Category control: SelectLevelCategoryViewController.Setup(selected, enabled[]) ------------------------
 
@@ -385,7 +377,7 @@ static void probe_media(const char *dir, const char *song_file, const char *cove
 static method0_fn orig_load_all_packs;
 static int g_probed;
 
-static void hook_load_all_packs(void *self, const MethodInfo *mi)
+__attribute__((unused)) static void hook_load_all_packs(void *self, const MethodInfo *mi)
 {
     orig_load_all_packs(self, mi);
     if (g_probed++)
@@ -444,7 +436,7 @@ static void poll_task(PendingTask *t)
     }
 }
 
-static void hook_tick(void *self, const MethodInfo *mi)
+__attribute__((unused)) static void hook_tick(void *self, const MethodInfo *mi)
 {
     orig_tick(self, mi);
     if (!g_tasks_pending)
@@ -472,7 +464,7 @@ static int hook_rva(const char *name, uint32_t rva, void *replacement, void **or
     return hook_install(name, il2cpp_module.base + rva, replacement, orig) ? 0 : 1;
 }
 
-static int hook_named(const char *ns, const char *klass, const char *method, int argc, void *replacement, void **orig)
+__attribute__((unused)) static int hook_named(const char *ns, const char *klass, const char *method, int argc, void *replacement, void **orig)
 {
     uintptr_t addr = bridge_method_addr(NULL, ns, klass, method, argc);
     if (!addr)
@@ -493,11 +485,11 @@ int probe_install_hooks(void)
                        (void **)&orig_env_ctor);
     failed += hook_rva("SelectLevelCategoryViewController.Setup", RVA_SELECT_LEVEL_CATEGORY_SETUP, (void *)hook_category_setup,
                        (void **)&orig_category_setup);
-    failed += hook_named("", "CustomLevelsSettingsAsyncInstaller", "InstallBindings", 0, (void *)hook_install_bindings,
-                         (void **)&orig_install_bindings);
+#if CM_PROBES
     failed += hook_named("", "BeatmapLevelsModel", "LoadAllBeatmapLevelPacks", 0, (void *)hook_load_all_packs,
                          (void **)&orig_load_all_packs);
     failed += hook_rva("PSVRDeviceManager.Tick", RVA_PSVR_DEVICE_MANAGER_TICK, (void *)hook_tick, (void **)&orig_tick);
+#endif
     LOG("probe hooks installed, %d failed", failed);
     return failed;
 }
