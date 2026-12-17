@@ -193,6 +193,12 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
      Environments the PS4 lacks, in the library: Origins, ColdplayEnvironment, GridEnvironment, HipHopMixtape2Environment.
 11. **Later / nice to have:** reload without restarting the game, sort and search, a PC-side batch upload tool
     (Node: BeatSaver zip → unzip → FTP), an online scoreboard.
+    - **Environments the PS4 lacks** (Siggi, 2026-12-17): a tool that extracts them from a PC install the user owns and
+      writes files for `/data/beatsaber/environments/`, which the plugin registers. First a feasibility check: compare
+      one environment both versions have (e.g. Timbaland) between the PC and PS4 bundles — format, shaders (PC
+      DirectX shaders can't run on PS4; materials would have to use the PS4 game's shaders of the same name), and
+      scripts (environment components the PS4 build left out or changed). In the library: Origins, ColdplayEnvironment,
+      GridEnvironment, HipHopMixtape2Environment (9 maps).
 
 ## Risks
 
