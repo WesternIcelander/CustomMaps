@@ -206,6 +206,17 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
       download through a small optional interface; CustomMaps keeps working without the downloader. Do the reload first.
       First check for the downloader: whether HTTPS to BeatSaver works from a PS4 plugin (certificate validation with the
       console's built-in certificates).
+    - **Suggested and required mods** (Siggi, 2026-12-17): as SongCore `ProcessBeatmapRequirements`, per difficulty.
+      A difficulty whose `_requirements` (v4 `requirements`) names a mod that hasn't registered its capability gets
+      Play and Practice greyed out; the level stays listed. CustomMaps offers an optional interface for other plugins
+      (e.g. a Chroma port) to register capabilities. Unlike SongCore, the player can **bypass** a missing requirement
+      and play anyway, after a warning that the map might not work correctly without the mod (often it does: the 2
+      maps requiring Cinema should play fine). A panel lists the difficulty's requirements and suggestions
+      (`_suggestions` never block). In the library: Noodle Extensions 80 maps, Chroma 28 (350 more only suggest it),
+      Mapping Extensions 13, Vivify 10, Cinema 2.
+    - **Chroma** (Siggi, 2026-12-17): a separate plugin, as on PC. Colors per note, light event and wall from the
+      beatmaps' `customData.color` first (370 maps use Chroma, e.g. Respectless); environment changes (moving,
+      duplicating, hiding objects) later if at all. Registers the "Chroma" capability with CustomMaps.
 
 ## Risks
 
