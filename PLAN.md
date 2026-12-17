@@ -195,7 +195,7 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
    - **Played on the console:** One Saber (Elixia), Legacy (World's Smallest Violin), No Arrows with mixed beatmap
      versions 2.6 / 3.3 (Never Gonna Die), an environment the PS4 doesn't have (Paradise, ColdplayEnvironment → the
      default, as on PC), beatmaps without a version field (I'm Born to Run). 360Degree difficulties are skipped (11 maps).
-     Environments the PS4 lacks, in the library: Origins, ColdplayEnvironment, GridEnvironment, HipHopMixtape2Environment.
+     Environments the PS4 lacks, in the library: ColdplayEnvironment, GridEnvironment, HipHopMixtape2Environment (step 14).
 11. ✅ **Reload without restarting the game.** Done 2026-12-17. The library rescans in the background
     (`library_rescan_start`, ~0.4 s with the hash cache) and the tick applies it on the main thread.
     - **Triggers:** opening Solo (H3; not within 5 s of the last scan), so maps uploaded over FTP show up without a
@@ -273,9 +273,19 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
     writes files for `/data/beatsaber/environments/`, which the plugin registers. First a feasibility check: compare
     one environment both versions have (e.g. Timbaland) between the PC and PS4 bundles — format, shaders (PC
     DirectX shaders can't run on PS4; materials would have to use the PS4 game's shaders of the same name), and
-    scripts (environment components the PS4 build left out or changed). In the library: Origins, ColdplayEnvironment,
-    GridEnvironment, HipHopMixtape2Environment (9 maps). Each user runs the tool on their own PC install; no game files
-    are shared.
+    scripts (environment components the PS4 build left out or changed). Each user runs the tool on their own PC install;
+    no game files are shared.
+    - ✅ **Feasibility check** (2026-12-17, all environments: Siggi): `docs/recon/environments.md`, scripts in
+      `tools/environments/`. 8 environments are missing: Coldplay, Grid, Halloween2026, Halloween2, HipHopMixtape2,
+      Prism, Prodigy, RockMixtape2 (library: Coldplay, Grid, HipHopMixtape2, 1 map each). Origins isn't missing:
+      `Origins` is a name PC doesn't know either. They exist only in Unity 6 builds (PC 1.44); the PS4 is Unity
+      2022.3.33f1. Feasible: same CAB names and path ids on both, type trees on both, no shaders in environment bundles
+      (materials use the PS4's shared shaders), PS4 texture tiling understood (8×8 Morton tiles). 5 of the 7 bundled
+      environments use script classes the PS4 lacks (Grid most: 216 GridElementController); Halloween2026 and
+      HipHopMixtape2 need none.
+    - Next: a proof of concept with HipHopMixtape2: converter (Unity 6 → 2022.3 layouts, texture tiling, PS4 bundle),
+      then the plugin loads the bundle, registers the `EnvironmentInfoSO` and loads its scene.
+    - Later: the other environments (drop or implement the missing classes), where the tool gets the PS4 layouts.
 
 15. **Later / possibly separate projects.** Siggi may give 2–3 below (batch upload tool, scoreboard) their own
     project and git repository (not decided, 2026-12-17). 4 and 5 have their own repositories since 2026-12-17:
