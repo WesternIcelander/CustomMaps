@@ -15,7 +15,7 @@ Background, decisions and reasoning so far: `HANDOFF.md`. This file replaces its
 | Versions | ✅ Known from FPFCMode (see Environment) |
 | Game dump, IL2CPP dump, build image, console access | ✅ Shared with FPFCMode, nothing to redo |
 | Recon | ✅ Step 1 done: `docs/ps4-custom-levels.md` (summary + hook set) and `docs/recon/` (details) |
-| Plugin code | ✅ Steps 2–11: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow, local scores, robustness and the full library. Steps 11 (reload) done. Next: 12 (required mods), 13 (environments) |
+| Plugin code | ✅ Steps 2–11: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow, local scores, robustness and the full library. Next: 12 (required mods), 13 (environments) |
 
 ## Environment
 
