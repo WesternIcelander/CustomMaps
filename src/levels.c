@@ -18,6 +18,7 @@
 #include "bridge/il2cpp_bridge.h"
 #include "characteristic_icons.h"
 #include "fsys.h"
+#include "json.h"
 #include "library.h"
 #include "log.h"
 
@@ -465,15 +466,29 @@ static int difficulty_from_name(Il2CppString *name)
 
 typedef struct { float r, g, b, a; } Color;
 
+// All of a ColorScheme's colors, in the order of its fields.
+typedef struct {
+    uint8_t override_notes, override_lights, supports_boost;
+    Color saber_a, saber_b, obstacles, env0, env1, env_w, env0_boost, env1_boost, env_w_boost;
+} SchemeColors;
+
+static void *new_scheme(Il2CppString *name, SchemeColors *c)
+{
+    uint8_t yes = 1, no = 0;
+    void *args[17] = {name, name, &yes, name, &no, &c->override_notes, &c->saber_a, &c->saber_b, &c->override_lights,
+                      &c->env0, &c->env1, &c->env_w, &c->supports_boost, &c->env0_boost, &c->env1_boost,
+                      &c->env_w_boost, &c->obstacles};
+    return new_object(R.color_scheme, 17, args);
+}
+
 static void *new_color_scheme(Il2CppString *name, uint8_t override_notes, Color saber_a, Color saber_b,
                               uint8_t override_lights, Color env0, Color env1, Color env0_boost, Color env1_boost,
                               Color obstacles)
 {
-    uint8_t yes = 1, no = 0;
     Color white = {1, 1, 1, 1};
-    void *args[17] = {name, name, &yes, name, &no, &override_notes, &saber_a, &saber_b, &override_lights, &env0, &env1,
-                      &white, &yes, &env0_boost, &env1_boost, &white, &obstacles};
-    return new_object(R.color_scheme, 17, args);
+    SchemeColors c = {override_notes, override_lights, 1, saber_a, saber_b, obstacles, env0, env1, white,
+                      env0_boost, env1_boost, white};
+    return new_scheme(name, &c);
 }
 
 // v2: BeatmapLevelColorSchemeSaveData { bool useOverride; PlayerSaveData.ColorScheme colorScheme }, or NULL.
@@ -520,6 +535,76 @@ static int read_color_schemes(Il2CppArray *list, int v4, void **out)
     return n;
 }
 
+// --- SongCore colors: per-difficulty colors in the difficulty's _customData (v2) or customData (v4) ---
+
+static const JsonNode *json_at(const JsonNode *array, int i)
+{
+    const JsonNode *n = array && array->type == JSON_ARRAY ? array->child : NULL;
+    while (n && i-- > 0)
+        n = n->next;
+    return n;
+}
+
+// SongCore GetMapColorFromJObject: {r, g, b[, a]}; r, g and b are required.
+static int map_color(const JsonNode *custom, const char *key, int v4, Color *out)
+{
+    char name[32];
+    snprintf(name, sizeof(name), "%s%s", v4 ? "" : "_", key);
+    const JsonNode *o = json_get(custom, name);
+    if (!o || o->type != JSON_OBJECT)
+        return 0;
+    const JsonNode *r = json_get(o, "r"), *g = json_get(o, "g"), *b = json_get(o, "b"), *a = json_get(o, "a");
+    if (!r || !g || !b || r->type != JSON_NUMBER || g->type != JSON_NUMBER || b->type != JSON_NUMBER)
+        return 0;
+    *out = (Color){(float)r->num, (float)g->num, (float)b->num, a && a->type == JSON_NUMBER ? (float)a->num : 1.0f};
+    return 1;
+}
+
+// The environment's own color scheme (EnvironmentInfoSO._colorScheme._colorScheme), or NULL.
+static void *environment_scheme(Il2CppString *env)
+{
+    void *args[1] = {env};
+    void *info = call("GetEnvironmentInfoBySerializedName", R.environment_by_name, g_environments, args);
+    void *so = info ? AT(info, 0x20, void *) : NULL;
+    return so ? AT(so, 0x18, void *) : NULL;
+}
+
+// A ColorScheme from a difficulty's SongCore colors, or NULL if it has none. As SongCore GetOverrideColorScheme:
+// a color the map doesn't set keeps the scheme it would otherwise get (here the environment's), and the
+// environment's left/right colors fall back to the note colors.
+static void *songcore_scheme(const JsonNode *custom, int v4, Il2CppString *env)
+{
+    Color left, right, env_left, env_right, env_w, left_boost, right_boost, w_boost, obstacles;
+    int has_left = map_color(custom, "colorLeft", v4, &left), has_right = map_color(custom, "colorRight", v4, &right);
+    int has_env_left = map_color(custom, "envColorLeft", v4, &env_left);
+    int has_env_right = map_color(custom, "envColorRight", v4, &env_right);
+    int has_env_w = map_color(custom, "envColorWhite", v4, &env_w);
+    int has_left_boost = map_color(custom, "envColorLeftBoost", v4, &left_boost);
+    int has_right_boost = map_color(custom, "envColorRightBoost", v4, &right_boost);
+    int has_w_boost = map_color(custom, "envColorWhiteBoost", v4, &w_boost);
+    int has_obstacles = map_color(custom, "obstacleColor", v4, &obstacles);
+    if (!(has_left | has_right | has_env_left | has_env_right | has_env_w | has_left_boost | has_right_boost |
+          has_w_boost | has_obstacles))
+        return NULL;
+    void *base = environment_scheme(env);
+    if (!base)
+        return NULL;
+    SchemeColors c;
+    c.override_notes = c.override_lights = 1;
+    c.saber_a = has_left ? left : AT(base, 0x34, Color);
+    c.saber_b = has_right ? right : AT(base, 0x44, Color);
+    c.obstacles = has_obstacles ? obstacles : AT(base, 0x54, Color);
+    c.env0 = has_env_left ? env_left : has_left ? left : AT(base, 0x68, Color);
+    c.env1 = has_env_right ? env_right : has_right ? right : AT(base, 0x78, Color);
+    c.env_w = has_env_w ? env_w : AT(base, 0x88, Color);
+    c.env0_boost = has_left_boost ? left_boost : AT(base, 0x9C, Color);
+    c.env1_boost = has_right_boost ? right_boost : AT(base, 0xAC, Color);
+    c.env_w_boost = has_w_boost ? w_boost : AT(base, 0xBC, Color);
+    Color none = {0, 0, 0, 0};
+    c.supports_boost = memcmp(&c.env0_boost, &none, sizeof(Color)) && memcmp(&c.env1_boost, &none, sizeof(Color));
+    return new_scheme(str("SongCoreMapColorScheme"), &c);
+}
+
 // What one level is built from, read from either Info.dat version.
 typedef struct LevelParts {
     Il2CppString *song_name, *song_sub_name, *song_author, *cover_file, *preview_file;
@@ -531,6 +616,8 @@ typedef struct LevelParts {
     int difficulties;
     char skipped[256]; // difficulties left out: characteristics the game doesn't have, missing files
     const char *folder; // the map's folder (full path)
+    const JsonNode *info; // Info.dat parsed by json.c (for _customData, which the game's reader drops), or NULL
+    int songcore_colors;  // difficulties using SongCore colors
 } LevelParts;
 
 static void note_skipped(LevelParts *p, Il2CppString *characteristic_name, int count)
@@ -561,13 +648,16 @@ static int files_present(LevelParts *p, Il2CppString *beatmap, Il2CppString *lig
 }
 
 static void add_basic_data(LevelParts *p, void *ch, int difficulty, float njs, float offset, Il2CppString *env,
-                           int color_scheme_idx, Il2CppArray *mappers, Il2CppArray *lighters)
+                           int color_scheme_idx, Il2CppArray *mappers, Il2CppArray *lighters, const JsonNode *custom,
+                           int v4)
 {
     int32_t zero = 0;
     void *color_scheme = color_scheme_idx >= 0 && color_scheme_idx < p->n_color_schemes ? p->color_schemes[color_scheme_idx]
                                                                                           : NULL;
     if (color_scheme)
         p->color_scheme_uses++;
+    else if (custom && (color_scheme = songcore_scheme(custom, v4, env)) != NULL) // a level scheme wins, as SongCore
+        p->songcore_colors++;
     void *args[10] = {&njs, &offset, &env, color_scheme, &zero, &zero, &zero, &zero, mappers, lighters};
     void *data = new_object(R.basic_data, 10, args);
     if (!data)
@@ -647,8 +737,10 @@ static void read_v2(LevelParts *p, void *sd)
             int env_idx = use_list ? AT(d, 0x34, int32_t) : AT(ch, 0x44, uint8_t) ? 1 : 0; // containsRotationEvents
             Il2CppString *env = env_idx >= 0 && env_idx < n_envs ? envs[env_idx]
                                                                   : environment_name(NULL, DEFAULT_ENVIRONMENT);
+            const JsonNode *jd = json_at(json_get(json_at(json_get(p->info, "_difficultyBeatmapSets"), i),
+                                                  "_difficultyBeatmaps"), j);
             add_basic_data(p, ch, difficulty, AT(d, 0x28, float), AT(d, 0x2C, float), env, AT(d, 0x30, int32_t), none,
-                           none);
+                           none, json_get(jd, "_customData"), 0);
         }
     }
 }
@@ -713,7 +805,8 @@ static void read_v4(LevelParts *p, void *sd)
         Il2CppString *env = env_idx >= 0 && env_idx < n_envs ? envs[env_idx]
                                                               : environment_name(NULL, DEFAULT_ENVIRONMENT);
         add_basic_data(p, ch, difficulty, AT(d, 0x38, float), AT(d, 0x3C, float), env, AT(d, 0x34, int32_t),
-                       string_array(mappers, nm), string_array(lighters, nl));
+                       string_array(mappers, nm), string_array(lighters, nl),
+                       json_get(json_at(json_get(p->info, "difficultyBeatmaps"), i), "customData"), 1);
     }
     p->mappers = string_array(all_mappers, n_mappers);
     p->lighters = string_array(all_lighters, n_lighters);
@@ -773,10 +866,15 @@ static void *build_level(const LibraryMap *map)
         return NULL;
     p.n_color_schemes = read_color_schemes(v4 ? AT(sd, 0x70, Il2CppArray *) : AT(sd, 0x78, Il2CppArray *), v4,
                                            p.color_schemes);
+    Json json;
+    memset(&json, 0, sizeof(json));
+    p.info = json_parse(&json, map->info, strlen(map->info));
     if (v4)
         read_v4(&p, sd);
     else
         read_v2(&p, sd);
+    json_free(&json);
+    p.info = NULL;
     if (p.difficulties == 0) {
         LOG("levels: skipped %s: no difficulty the game can play (%s)", map->folder,
             p.skipped[0] ? p.skipped : "none listed");
@@ -808,8 +906,8 @@ static void *build_level(const LibraryMap *map)
     if (level) {
         char name[160], author[160];
         char colors[48] = "";
-        if (p.color_scheme_uses)
-            snprintf(colors, sizeof(colors), ", %d with a color scheme", p.color_scheme_uses);
+        if (p.color_scheme_uses || p.songcore_colors)
+            snprintf(colors, sizeof(colors), ", %d with a color scheme", p.color_scheme_uses + p.songcore_colors);
         LOG("levels: %s: %s '%s' by '%s', %d difficulties%s, Info.dat %s%s%s", map->folder, map->level_id,
             utf8(p.song_name, name, sizeof(name)), utf8(p.song_author, author, sizeof(author)), p.difficulties, colors,
             v4 ? "4.x" : "2.x", p.skipped[0] ? ", skipped " : "", p.skipped);
