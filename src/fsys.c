@@ -70,14 +70,21 @@ int fs_read_file(const char *path, char **data, size_t *len)
 
 int fs_hash_file(const char *path, Sha1 *s)
 {
-    static char buf[64 * 1024]; // the library scan is single-threaded
-    int fd = sceKernelOpen(path, O_RDONLY_, 0);
-    if (fd < 0)
+    // A buffer per call: the library scan and custommaps_map_hash (another plugin's thread) can hash at once.
+    enum { BUF_SIZE = 64 * 1024 };
+    char *buf = malloc(BUF_SIZE);
+    if (!buf)
         return -1;
+    int fd = sceKernelOpen(path, O_RDONLY_, 0);
+    if (fd < 0) {
+        free(buf);
+        return -1;
+    }
     int64_t n;
-    while ((n = sceKernelRead(fd, buf, sizeof(buf))) > 0)
+    while ((n = sceKernelRead(fd, buf, BUF_SIZE)) > 0)
         sha1_update(s, buf, (size_t)n);
     sceKernelClose(fd);
+    free(buf);
     return n < 0 ? -1 : 0;
 }
 
@@ -174,4 +181,27 @@ int fs_remove_tree(const char *path)
     }
     sceKernelClose(fd);
     return sceKernelRmdir(path) == 0 ? 0 : -1;
+}
+
+int fs_list_entries(const char *dir, fs_entry_fn fn, void *ctx)
+{
+    int fd = sceKernelOpen(dir, O_RDONLY_ | O_DIRECTORY_, 0);
+    if (fd < 0)
+        return -1;
+    char buf[4096];
+    int found = 0, n;
+    while ((n = sceKernelGetdents(fd, buf, sizeof(buf))) > 0) {
+        for (int off = 0; off < n;) {
+            KDirent *d = (KDirent *)(buf + off);
+            if (d->d_reclen == 0)
+                break;
+            off += d->d_reclen;
+            if (d->d_fileno == 0 || strcmp(d->d_name, ".") == 0 || strcmp(d->d_name, "..") == 0)
+                continue;
+            found++;
+            fn(d->d_name, d->d_type == DT_DIR_, ctx);
+        }
+    }
+    sceKernelClose(fd);
+    return found;
 }
