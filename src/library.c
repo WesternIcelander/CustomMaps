@@ -1,4 +1,5 @@
 #include "library.h"
+#include "playlists.h"
 
 #include "api.h"
 
@@ -16,6 +17,7 @@
 static Library *g_library;          // the startup scan
 static volatile int g_done;
 static Library *g_rescan;           // a rescan's result, until library_rescan_take
+static const Library *g_current;    // the library in use when the rescan started (read only)
 static volatile int g_rescan_state; // RESCAN_*: one scan at a time (the hash cache file is shared)
 enum { RESCAN_IDLE, RESCAN_RUNNING, RESCAN_DONE };
 
@@ -132,12 +134,24 @@ static void scan(Library *lib, const char *what)
         snprintf(dir, sizeof(dir), "%s/%s", CM_LEVELS_DIR, names.names[i]);
         if (map_read(dir, cache_find(names.names[i]), &info) != 0) {
             LOG("%s: skipped %s: %s", what, names.names[i], info.error);
+            if (strstr(info.error, "out of memory"))
+                lib->out_of_memory++;
             map_info_free(&info);
             continue;
         }
         LibraryMap *m = &lib->maps[lib->count];
         snprintf(m->folder, sizeof(m->folder), "%s", names.names[i]);
         m->info = info.info;
+        const LibraryMap *same = lib == g_rescan && g_current && g_current->count
+                                     ? bsearch(m->folder, g_current->maps, (size_t)g_current->count, sizeof(LibraryMap),
+                                               cmp_names)
+                                     : NULL;
+        if (same && same->info && same->stamp == info.stamp) { // unchanged: borrow the text, don't keep a copy
+            free(m->info);
+            m->info = NULL;
+            m->info_borrowed = 1;
+            lib->borrowed++;
+        }
         m->version_major = info.version_major;
         memcpy(m->hash, info.hash, sizeof(m->hash));
         m->stamp = info.stamp;
@@ -154,11 +168,12 @@ static void scan(Library *lib, const char *what)
         lib->count++;
     }
     free(names.names);
-    if (lib->hashed || lib->count != g_cache_count)
+    if ((lib->hashed || lib->count != g_cache_count) && !lib->out_of_memory) // a scan short of memory lacks maps
         save_cache(lib);
     free(g_cache);
     g_cache = NULL;
     g_cache_count = 0;
+    playlists_scan(lib, lib == g_rescan ? g_current : NULL, what);
     lib->scan_ms = (uint32_t)((sceKernelGetProcessTime() - t0) / 1000);
     LOG("%s: %d maps in %d folders (%d hashed, %d from the cache) in %u ms", what, lib->count, lib->folders,
         lib->hashed, lib->count - lib->hashed, lib->scan_ms);
@@ -207,10 +222,48 @@ const Library *library_wait(uint32_t timeout_ms)
     return g_library;
 }
 
-int library_rescan_start(void)
+static int find_folder(const Library *lib, const char *folder)
+{
+    const LibraryMap *m = lib && lib->count
+                              ? bsearch(folder, lib->maps, (size_t)lib->count, sizeof(LibraryMap), cmp_names)
+                              : NULL;
+    return m ? (int)(m - lib->maps) : -1;
+}
+
+int library_borrow_info(Library *lib, Library *current)
+{
+    for (int i = 0; i < lib->count; i++) {
+        LibraryMap *m = &lib->maps[i];
+        int k = m->info_borrowed && !m->info ? find_folder(current, m->folder) : -1;
+        if (m->info_borrowed && !m->info && (k < 0 || !current->maps[k].info)) {
+            library_return_info(lib, current);
+            return -1;
+        }
+        if (k >= 0) {
+            m->info = current->maps[k].info;
+            current->maps[k].info = NULL;
+        }
+    }
+    return 0;
+}
+
+void library_return_info(Library *lib, Library *current)
+{
+    for (int i = 0; i < lib->count; i++) {
+        LibraryMap *m = &lib->maps[i];
+        int k = m->info_borrowed && m->info ? find_folder(current, m->folder) : -1;
+        if (k >= 0 && !current->maps[k].info) {
+            current->maps[k].info = m->info;
+            m->info = NULL;
+        }
+    }
+}
+
+int library_rescan_start(const Library *current)
 {
     if (!__atomic_load_n(&g_done, __ATOMIC_ACQUIRE) || g_rescan_state != RESCAN_IDLE)
         return 0;
+    g_current = current;
     g_rescan = calloc(1, sizeof(*g_rescan));
     if (!g_rescan)
         return 0;
@@ -246,5 +299,6 @@ void library_free(Library *lib)
     for (int i = 0; i < lib->count; i++)
         free(lib->maps[i].info);
     free(lib->maps);
+    playlists_free(lib);
     free(lib);
 }

@@ -274,6 +274,18 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
       levels. Deleting is the export `custommaps_delete_map(level_id)` (Siggi: for other plugins too).
     - The buttons keep the Practice button's style (small text, underlined): fine (Siggi, 2026-12-17). Settings
       pages per mod, if wanted later.
+    - ✅ **Playlists** (BeatSaverDownloader's request, Siggi's go, 2026-12-17; `src/playlists.c`, levels.c). Every
+      .bplist/.json in `/data/beatsaber/Playlists` and its subfolders (one level) is a pack in the Custom Levels tab
+      after "Custom Levels", as PlaylistManager on PC: the playlist's title, its image as the cover (else the game's
+      icon), the installed songs in the file's order (custom by hash or levelid, built-in by levelid), without
+      duplicates. Pack id `custom_levelpack_Playlist_<path under Playlists>`. Reloads rescan the playlists too.
+      Checked on the console with Siggi's 28 PC playlists (2289 of 2300 songs installed, covers shown, a removed
+      file's pack gone after a reload). Host check: `tests/host/playlists.sh`.
+    - **Memory:** the plugin shares the game's small libc heap. With playlists, a rescan (two libraries at once) ran
+      out of it and dropped ~130 maps. Now: JSON parsing counts the values it needs instead of reserving 24 bytes per
+      byte of text; a rescan borrows the Info.dat texts of unchanged maps from the library in use (moved over on the
+      main thread) and skips the images of unchanged playlists; decoded images are freed once the cover exists; a scan
+      that runs short of memory is discarded and doesn't overwrite the hash cache.
 
 14. **Environments the PS4 lacks** (Siggi, 2026-12-17: a step) → **its own project since 2026-12-17:**
     `../EnvironmentPorter` (WesternIcelander/PS4-EnvironmentPorter): a PC tool that converts the environments from a PC

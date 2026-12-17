@@ -224,6 +224,26 @@ static JsonNode *parse_value(Parser *ps)
     return NULL;
 }
 
+static int count_values(const char *text, size_t len)
+{
+    size_t n = 1;
+    int in_string = 0;
+    for (size_t i = 0; i < len; i++) {
+        char c = text[i];
+        if (in_string) {
+            if (c == '\\')
+                i++;
+            else if (c == '"')
+                in_string = 0;
+        } else if (c == '"') {
+            in_string = 1;
+        } else if (c == '[' || c == ',' || c == ':') {
+            n++;
+        }
+    }
+    return n > 0x7FFFFFF0 ? 0x7FFFFFF0 : (int)n;
+}
+
 JsonNode *json_parse(Json *j, const char *text, size_t len)
 {
     memset(j, 0, sizeof(*j));
@@ -231,8 +251,9 @@ JsonNode *json_parse(Json *j, const char *text, size_t len)
         text += 3;
         len -= 3;
     }
-    // Every value takes at least one character plus a separator.
-    j->cap = (int)(len / 2 + 2);
+    // Nodes needed: every value but the root follows a '[', ',' or ':' outside a string. Counting them first
+    // keeps text with long strings (a playlist's base64 cover) from reserving 24 bytes per byte of text.
+    j->cap = count_values(text, len);
     j->buf = malloc(len + 1);
     j->nodes = malloc(sizeof(JsonNode) * (size_t)j->cap);
     if (!j->buf || !j->nodes) {

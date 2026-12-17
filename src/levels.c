@@ -1191,6 +1191,8 @@ static int can_build(void)
     return 1;
 }
 
+static void build_playlist_packs(void *model);
+
 static void *build_pack(void *levels_model, Library *lib)
 {
     if (lib->count == 0 || !can_build())
@@ -1218,9 +1220,251 @@ static void *build_pack(void *levels_model, Library *lib)
     g_lib = lib;
     g_map_level = map_level;
     api_set_library(lib);
+    build_playlist_packs(levels_model);
     LOG("levels: pack %s: %d levels from %d maps, built in %u ms", PACK_ID, n, lib->count,
         (unsigned)((sceKernelGetProcessTime() - t0) / 1000));
     return g_pack;
+}
+
+// --- Playlist packs ----------------------------------------------------------------------------------------------
+// One pack per playlist (library.h Playlist), after the Custom Levels pack in the Custom Levels tab, as PlaylistManager
+// shows them on PC. Its levels: the playlist's songs that are installed (custom levels from our pack by id, built-in
+// levels from the game's repository), in the file's order, without duplicates. Its cover: the playlist's image as a
+// Sprite, made once per file version and destroyed when the file goes or changes. A playlist without an image gets
+// no cover (the game's Custom Levels icon). Main thread.
+
+#define PLAYLIST_PACK_PREFIX "custom_levelpack_Playlist_" // + the file's path under CM_PLAYLISTS_DIR
+
+#define RVA_LOAD_IMAGE         0x02EA1380 // ImageConversion.LoadImage(Texture2D, byte[])
+#define RVA_OBJECT_DESTROY     0x02E6AE20
+
+static Il2CppArray *g_playlist_packs; // BeatmapLevelPack[], rooted by g_playlist_root
+static uint32_t g_playlist_root;
+
+typedef struct {
+    char path[256];
+    unsigned long long stamp;
+    uint32_t sprite, texture; // gchandles, 0 if none
+    int used;
+} PlaylistCover;
+
+static PlaylistCover *g_covers;
+static int g_cover_count;
+
+static struct {
+    int tried, ok;
+    const MethodInfo *texture_ctor, *load_image, *sprite_create, *destroy, *get_width, *get_height, *level_by_id;
+    Il2CppClass *texture, *byte;
+} P;
+
+static int resolve_playlists(void)
+{
+    if (P.tried)
+        return P.ok;
+    P.tried = 1;
+    P.texture = bridge_find_class(NULL, "UnityEngine", "Texture2D");
+    P.byte = bridge_find_class(NULL, "System", "Byte");
+    P.texture_ctor = bridge_find_method_rva(NULL, "UnityEngine", "Texture2D", RVA_TEXTURE2D_CTOR);
+    P.load_image = bridge_find_method_rva(NULL, "UnityEngine", "ImageConversion", RVA_LOAD_IMAGE);
+    P.sprite_create = bridge_find_method_rva(NULL, "UnityEngine", "Sprite", RVA_SPRITE_CREATE);
+    P.destroy = bridge_find_method_rva(NULL, "UnityEngine", "Object", RVA_OBJECT_DESTROY);
+    P.get_width = bridge_find_method(NULL, "UnityEngine", "Texture", "get_width", 0);
+    P.get_height = bridge_find_method(NULL, "UnityEngine", "Texture", "get_height", 0);
+    P.level_by_id = bridge_find_method(NULL, "", "BeatmapLevelsRepository", "GetBeatmapLevelById", 1);
+    P.ok = P.texture && P.byte && P.texture_ctor && P.load_image && P.sprite_create && P.destroy && P.get_width &&
+           P.get_height && P.level_by_id;
+    LOG("levels: playlist methods %s", P.ok ? "found" : "missing: playlists without covers or built-in levels");
+    return P.ok;
+}
+
+static void destroy_handle(uint32_t *handle)
+{
+    if (!*handle)
+        return;
+    void *obj = il2cpp.gchandle_get_target(*handle);
+    if (obj && P.destroy) {
+        void *args[1] = {obj};
+        call("Object.Destroy", P.destroy, NULL, args);
+    }
+    il2cpp.gchandle_free(*handle);
+    *handle = 0;
+}
+
+static void *make_cover(const Playlist *p)
+{
+    if (!p->image || !P.ok)
+        return NULL;
+    void *texture = il2cpp.object_new(P.texture);
+    int32_t two = 2;
+    void *ctor_args[2] = {&two, &two};
+    call("Texture2D..ctor", P.texture_ctor, texture, ctor_args);
+    if (g_err[0])
+        return NULL;
+    uint32_t texture_root = il2cpp.gchandle_new(texture, false);
+    Il2CppArray *bytes = il2cpp.array_new(P.byte, (uintptr_t)p->image_len);
+    memcpy(bridge_array_data(bytes), p->image, p->image_len);
+    void *load_args[2] = {texture, bytes};
+    Il2CppObject *ok = call("ImageConversion.LoadImage", P.load_image, NULL, load_args);
+    void *sprite = NULL;
+    if (ok && *(uint8_t *)il2cpp.object_unbox(ok)) {
+        Il2CppObject *w = call("Texture.get_width", P.get_width, texture, NULL);
+        Il2CppObject *h = call("Texture.get_height", P.get_height, texture, NULL);
+        struct { float x, y, w, h; } rect = {0, 0, w ? (float)*(int32_t *)il2cpp.object_unbox(w) : 0,
+                                             h ? (float)*(int32_t *)il2cpp.object_unbox(h) : 0};
+        struct { float x, y; } pivot = {0.5f, 0.5f};
+        void *create_args[3] = {texture, &rect, &pivot};
+        sprite = rect.w > 0 && rect.h > 0 ? call("Sprite.Create", P.sprite_create, NULL, create_args) : NULL;
+    } else {
+        LOG("levels: playlist %s: its image can't be decoded", p->path);
+    }
+    if (!sprite) {
+        destroy_handle(&texture_root);
+        return NULL;
+    }
+    PlaylistCover *c = realloc(g_covers, sizeof(*c) * (size_t)(g_cover_count + 1));
+    if (!c) {
+        destroy_handle(&texture_root);
+        return NULL;
+    }
+    g_covers = c;
+    c = &g_covers[g_cover_count++];
+    memset(c, 0, sizeof(*c));
+    snprintf(c->path, sizeof(c->path), "%s", p->path);
+    c->stamp = p->stamp;
+    c->sprite = il2cpp.gchandle_new(sprite, false);
+    c->texture = texture_root;
+    c->used = 1;
+    return sprite;
+}
+
+// The cover of p: kept from before if the file is unchanged, else made.
+static void *playlist_cover(const Playlist *p)
+{
+    for (int i = 0; i < g_cover_count; i++)
+        if (g_covers[i].stamp == p->stamp && strcmp(g_covers[i].path, p->path) == 0) {
+            g_covers[i].used = 1;
+            return il2cpp.gchandle_get_target(g_covers[i].sprite);
+        }
+    return make_cover(p);
+}
+
+// Destroys the covers no playlist uses any more.
+static void drop_unused_covers(void)
+{
+    int k = 0;
+    for (int i = 0; i < g_cover_count; i++) {
+        if (g_covers[i].used) {
+            g_covers[i].used = 0;
+            g_covers[k++] = g_covers[i];
+        } else {
+            destroy_handle(&g_covers[i].sprite);
+            destroy_handle(&g_covers[i].texture);
+        }
+    }
+    g_cover_count = k;
+}
+
+typedef struct { const char *id; int level; } IdIndex;
+
+static int cmp_id_index(const void *a, const void *b) { return strcmp(((const IdIndex *)a)->id, ((const IdIndex *)b)->id); }
+
+// Builds g_playlist_packs from g_lib's playlists, with g_pack's levels and the model's repository for built-in levels.
+static void build_playlist_packs(void *model)
+{
+    resolve_playlists();
+    int count = g_lib ? g_lib->playlist_count : 0;
+    Il2CppArray *levels_all = AT(g_pack, 0x40, Il2CppArray *);
+    IdIndex *index = calloc((size_t)(g_lib && g_lib->count ? g_lib->count : 1), sizeof(IdIndex));
+    int n_index = 0;
+    for (int i = 0; index && g_lib && i < g_lib->count; i++)
+        if (g_map_level[i] >= 0)
+            index[n_index++] = (IdIndex){g_lib->maps[i].level_id, g_map_level[i]};
+    if (n_index > 1)
+        qsort(index, (size_t)n_index, sizeof(IdIndex), cmp_id_index);
+    void *repo = model ? AT(model, 0x58, void *) : NULL; // _allExistingBeatmapLevelsRepository
+
+    Il2CppArray *packs = il2cpp.array_new(R.pack, (uintptr_t)count);
+    uint32_t packs_root = il2cpp.gchandle_new((Il2CppObject *)packs, false);
+    int songs = 0, found = 0;
+    for (int i = 0; i < count; i++) {
+        Playlist *p = &g_lib->playlists[i];
+        Il2CppArray *levels = il2cpp.array_new(R.level, (uintptr_t)(p->song_count ? p->song_count : 1));
+        uint32_t levels_root = il2cpp.gchandle_new((Il2CppObject *)levels, false);
+        int n = 0;
+        for (int k = 0; k < p->song_count; k++) {
+            void *level = NULL;
+            if (strncmp(p->songs[k], "custom_level_", 13) == 0) {
+                IdIndex key = {p->songs[k], 0};
+                IdIndex *hit = index && n_index ? bsearch(&key, index, (size_t)n_index, sizeof(IdIndex), cmp_id_index) : NULL;
+                level = hit ? array_at(levels_all, hit->level) : NULL;
+            } else if (repo && P.level_by_id) {
+                void *args[1] = {str(p->songs[k])};
+                level = call("BeatmapLevelsRepository.GetBeatmapLevelById", P.level_by_id, repo, args);
+            }
+            for (int j = 0; level && j < n; j++)
+                if (array_at(levels, j) == level)
+                    level = NULL; // already in this playlist
+            if (level)
+                bridge_array_set_ref(levels, (uintptr_t)n++, level);
+        }
+        songs += p->song_count;
+        found += n;
+        Il2CppArray *exact = il2cpp.array_new(R.level, (uintptr_t)n);
+        for (int k = 0; k < n; k++)
+            bridge_array_set_ref(exact, (uintptr_t)k, array_at(levels, k));
+        il2cpp.gchandle_free(levels_root);
+        char id[320];
+        snprintf(id, sizeof(id), "%s%s", PLAYLIST_PACK_PREFIX, p->path);
+        void *cover = playlist_cover(p);
+        free(p->image); // the cover is made (or failed): the bytes aren't needed again
+        p->image = NULL;
+        p->image_len = 0;
+        int32_t buy_option = 0, content_rating = 1;
+        void *args[8] = {str(id), str(p->title), str(p->title), cover, cover, &buy_option, exact, &content_rating};
+        void *pack = new_object(R.pack, 8, args);
+        if (pack)
+            bridge_array_set_ref(packs, (uintptr_t)i, pack);
+    }
+    // Packs that failed leave a hole: compact.
+    int k = 0;
+    for (int i = 0; i < count; i++)
+        if (array_at(packs, i))
+            k++;
+    Il2CppArray *result = il2cpp.array_new(R.pack, (uintptr_t)k);
+    for (int i = 0, j = 0; i < count; i++)
+        if (array_at(packs, i))
+            bridge_array_set_ref(result, (uintptr_t)j++, array_at(packs, i));
+    il2cpp.gchandle_free(packs_root);
+    free(index);
+    uint32_t old_root = g_playlist_root;
+    g_playlist_root = il2cpp.gchandle_new((Il2CppObject *)result, false);
+    if (old_root)
+        il2cpp.gchandle_free(old_root);
+    g_playlist_packs = result;
+    drop_unused_covers();
+    if (count)
+        LOG("levels: %d playlist packs, %d of %d songs installed", k, found, songs);
+}
+
+// 1 if the two libraries' playlists differ (files added, removed or changed).
+static int playlists_differ(const Library *a, const Library *b)
+{
+    if (!a || !b || a->playlist_count != b->playlist_count)
+        return 1;
+    for (int i = 0; i < a->playlist_count; i++)
+        if (a->playlists[i].stamp != b->playlists[i].stamp || strcmp(a->playlists[i].path, b->playlists[i].path) != 0)
+            return 1;
+    return 0;
+}
+
+static int is_our_pack(void *pack)
+{
+    char id[64];
+    Il2CppString *s = pack ? AT(pack, 0x10, Il2CppString *) : NULL; // packID
+    if (!s)
+        return 0;
+    utf8(s, id, sizeof(id));
+    return strcmp(id, PACK_ID) == 0 || strncmp(id, PLAYLIST_PACK_PREFIX, strlen(PLAYLIST_PACK_PREFIX)) == 0;
 }
 
 // --- H2: BeatmapLevelsModel.LoadAllBeatmapLevelPacks, post ---------------------------------------------------
@@ -1232,16 +1476,17 @@ static void add_to_repository(void *model, int off)
 {
     void *repo = AT(model, off, void *);
     Il2CppArray *old = repo ? AT(repo, 0x10, Il2CppArray *) : NULL; // _beatmapLevelPacks
-    int n = array_len(old), ours = -1;
-    Il2CppString *id = str(PACK_ID);
-    for (int i = 0; i < n && ours < 0; i++)
-        if (array_at(old, i) && same_string(AT(array_at(old, i), 0x10, Il2CppString *), id)) // packID
-            ours = i;
-    Il2CppArray *packs = il2cpp.array_new(R.pack, (uintptr_t)(ours >= 0 ? n : n + 1));
+    int n = array_len(old), n_playlists = array_len(g_playlist_packs), k = 0, theirs = 0;
     for (int i = 0; i < n; i++)
-        bridge_array_set_ref(packs, (uintptr_t)i, i == ours ? g_pack : array_at(old, i));
-    if (ours < 0)
-        bridge_array_set_ref(packs, (uintptr_t)n, g_pack);
+        theirs += !is_our_pack(array_at(old, i));
+    // The game's packs keep their places; ours (the Custom Levels pack, then the playlists) come after them.
+    Il2CppArray *packs = il2cpp.array_new(R.pack, (uintptr_t)(theirs + 1 + n_playlists));
+    for (int i = 0; i < n; i++)
+        if (!is_our_pack(array_at(old, i)))
+            bridge_array_set_ref(packs, (uintptr_t)k++, array_at(old, i));
+    bridge_array_set_ref(packs, (uintptr_t)k++, g_pack);
+    for (int i = 0; i < n_playlists; i++)
+        bridge_array_set_ref(packs, (uintptr_t)k++, array_at(g_playlist_packs, i));
     void *args[1] = {packs};
     void *new_repo = new_object(R.repository, 1, args);
     if (new_repo)
@@ -1270,6 +1515,8 @@ static void make_owned(void *model)
     for (int i = 0; i < array_len(levels); i++)
         hash_set_add(level_ids, AT(array_at(levels, i), 0x18, Il2CppString *)); // BeatmapLevel.levelID
     hash_set_add(pack_ids, AT(g_pack, 0x10, Il2CppString *));                 // BeatmapLevelPack.packID
+    for (int i = 0; i < array_len(g_playlist_packs); i++)
+        hash_set_add(pack_ids, AT(array_at(g_playlist_packs, i), 0x10, Il2CppString *));
 }
 
 static method0_fn orig_load_all_packs;
@@ -1345,8 +1592,11 @@ static void add_late_pack(void)
 
 static void set_custom_packs(void *nav)
 {
-    Il2CppArray *custom = il2cpp.array_new(R.pack, 1);
+    int n_playlists = array_len(g_playlist_packs);
+    Il2CppArray *custom = il2cpp.array_new(R.pack, (uintptr_t)(1 + n_playlists));
     bridge_array_set_ref(custom, 0, g_pack);
+    for (int i = 0; i < n_playlists; i++)
+        bridge_array_set_ref(custom, (uintptr_t)(1 + i), array_at(g_playlist_packs, i));
     set_ref(nav, 0x158, custom); // _customLevelPacks
     Il2CppArray *ost = AT(nav, 0x148, Il2CppArray *), *music = AT(nav, 0x150, Il2CppArray *);
     int n_ost = array_len(ost), n_music = array_len(music), k = 0;
@@ -1427,13 +1677,22 @@ static void refresh_navs(void)
 static void apply_rescan(Library *lib)
 {
     g_last_scan_us = sceKernelGetProcessTime();
+    if (lib->out_of_memory) {
+        // Never drop maps because memory ran short: keep the list as it is (the next reload scans again).
+        LOG("levels: reload: %d maps or playlists couldn't be read (out of memory), keeping the current list",
+            lib->out_of_memory);
+        library_free(lib);
+        return;
+    }
     if (!g_pack || !can_build()) {
         library_free(lib);
         return;
     }
     uint64_t t0 = sceKernelGetProcessTime();
     int *map_level = calloc((size_t)(lib->count ? lib->count : 1), sizeof(int)), built;
-    if (!map_level) {
+    if (!map_level || library_borrow_info(lib, g_lib) != 0) {
+        LOG("levels: reload: %s, keeping the current list", map_level ? "a borrowed Info.dat is missing" : "out of memory");
+        free(map_level);
         library_free(lib);
         return;
     }
@@ -1444,14 +1703,17 @@ static void apply_rescan(Library *lib)
         changed = array_at(levels, i) != array_at(old_levels, i);
     for (int i = 0; i < g_lib->count; i++)
         removed += g_map_level[i] >= 0 && find_map(lib, g_lib->maps[i].folder) < 0;
-    if (!changed) {
+    int playlists_changed = playlists_differ(g_lib, lib);
+    if (!changed && !playlists_changed) {
         free(map_level);
+        library_return_info(lib, g_lib);
         library_free(lib);
         return;
     }
-    if (n == 0 || !make_pack(levels)) {
+    if (changed && (n == 0 || !make_pack(levels))) {
         LOG("levels: reload: %s, keeping the old pack", n == 0 ? "no level could be built" : "no pack");
         free(map_level);
+        library_return_info(lib, g_lib);
         library_free(lib);
         return;
     }
@@ -1460,6 +1722,7 @@ static void apply_rescan(Library *lib)
     g_lib = lib;
     g_map_level = map_level;
     api_set_library(lib);
+    build_playlist_packs(g_models.count ? il2cpp.gchandle_get_target(g_models.handles[0]) : NULL);
     for (int i = 0; i < g_models.count; i++) {
         void *model = il2cpp.gchandle_get_target(g_models.handles[i]);
         if (model)
@@ -1468,7 +1731,9 @@ static void apply_rescan(Library *lib)
     refresh_navs();
     library_free(old_lib);
     free(old_map_level);
-    LOG("levels: reload: %d levels (%d maps built, %d removed) in %u ms", n, built, removed,
+    LOG("levels: reload: %d levels (%d maps built, %d removed, %d Info.dat moved over)%s in %u ms", n, built,
+        removed, lib->borrowed,
+        playlists_changed ? ", playlists changed" : "",
         (unsigned)((sceKernelGetProcessTime() - t0) / 1000));
 }
 
@@ -1502,7 +1767,7 @@ static void hook_tick(void *self, const MethodInfo *mi)
     Library *lib = library_rescan_take();
     if (lib)
         apply_rescan(lib);
-    else if (g_reload_wanted && !library_rescan_running() && library_rescan_start())
+    else if (g_reload_wanted && !library_rescan_running() && library_rescan_start(g_lib))
         g_reload_wanted = 0;
 }
 
