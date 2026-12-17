@@ -479,6 +479,58 @@ static void hook_crossfade(void *self, void *clip, float volume, float start, fl
     orig_crossfade(self, clip, volume, start, duration, is_default, on_fade_out, mi);
 }
 
+// --- Local scores: PlayerData stats for custom levels (step 9) ----------------------------------------------
+
+#define RVA_PLAYER_DATA_GET_OR_CREATE_STATS 0x009C44B0u // PlayerData.GetOrCreatePlayerLevelStatsData(in BeatmapKey)
+#define RVA_LEVEL_STATS_UPDATE_SCORE_DATA   0x009CB680u // PlayerLevelStatsData.UpdateScoreData(int, int, bool, Rank)
+
+static void log_stats(const char *what, void *stats)
+{
+    char id[160];
+    field_str(stats, 0x28, id, sizeof(id)); // _levelID
+    if (strncmp(id, "custom_level_", 13) != 0)
+        return;
+    void *ch = *(void **)((uint8_t *)stats + 0x38);
+    char ch_name[32] = "?";
+    if (ch)
+        field_str(ch, 0x30, ch_name, sizeof(ch_name)); // _serializedName
+    LOG("probe: %s: %.53s %s/%d highScore=%d maxCombo=%d rank=%d valid=%d playCount=%d", what, id, ch_name,
+        *(int32_t *)((uint8_t *)stats + 0x30), *(int32_t *)((uint8_t *)stats + 0x10), *(int32_t *)((uint8_t *)stats + 0x14),
+        *(int32_t *)((uint8_t *)stats + 0x1C), *((uint8_t *)stats + 0x20), *(int32_t *)((uint8_t *)stats + 0x24));
+}
+
+typedef void *(*get_stats_fn)(void *self, void *beatmap_key, const MethodInfo *mi);
+static get_stats_fn orig_get_stats;
+static void *g_last_stats;
+static int32_t g_last_plays = -1, g_last_score = -1;
+
+static void *hook_get_stats(void *self, void *beatmap_key, const MethodInfo *mi)
+{
+    void *stats = orig_get_stats(self, beatmap_key, mi);
+    if (stats) {
+        int32_t plays = *(int32_t *)((uint8_t *)stats + 0x24), score = *(int32_t *)((uint8_t *)stats + 0x10);
+        if (stats != g_last_stats || plays != g_last_plays || score != g_last_score) { // the UI asks often
+            g_last_stats = stats, g_last_plays = plays, g_last_score = score;
+            log_stats("stats", stats);
+        }
+    }
+    return stats;
+}
+
+typedef void (*update_score_fn)(void *self, int32_t score, int32_t max_combo, uint8_t full_combo, int32_t rank,
+                                const MethodInfo *mi);
+static update_score_fn orig_update_score;
+
+static void hook_update_score(void *self, int32_t score, int32_t max_combo, uint8_t full_combo, int32_t rank,
+                              const MethodInfo *mi)
+{
+    orig_update_score(self, score, max_combo, full_combo, rank, mi);
+    if (self) {
+        LOG("probe: UpdateScoreData(score=%d, maxCombo=%d, fullCombo=%d, rank=%d)", score, max_combo, full_combo, rank);
+        log_stats("stats after UpdateScoreData", self);
+    }
+}
+
 static int hook_rva(const char *name, uint32_t rva, void *replacement, void **orig)
 {
     return hook_install(name, il2cpp_module.base + rva, replacement, orig) ? 0 : 1;
@@ -507,6 +559,10 @@ int probe_install_hooks(void)
                        (void **)&orig_category_setup);
     failed += hook_rva("SongPreviewPlayer.CrossfadeTo", RVA_SONG_PREVIEW_CROSSFADE_TO, (void *)hook_crossfade,
                        (void **)&orig_crossfade);
+    failed += hook_rva("PlayerData.GetOrCreatePlayerLevelStatsData", RVA_PLAYER_DATA_GET_OR_CREATE_STATS,
+                       (void *)hook_get_stats, (void **)&orig_get_stats);
+    failed += hook_rva("PlayerLevelStatsData.UpdateScoreData", RVA_LEVEL_STATS_UPDATE_SCORE_DATA, (void *)hook_update_score,
+                       (void **)&orig_update_score);
 #if CM_PROBES
     failed += hook_named("", "BeatmapLevelsModel", "LoadAllBeatmapLevelPacks", 0, (void *)hook_load_all_packs,
                          (void **)&orig_load_all_packs);

@@ -928,6 +928,54 @@ static void *hook_check_level_data(void *self, void *level, int32_t version, voi
     return orig_check_level_data(self, level, version, ct, mi);
 }
 
+// --- H6: no PSN leaderboard upload for custom levels ------------------------------------------------------------
+// LevelCompletionResultsHelper.ProcessScore saves the score locally (PlayerData) and then calls
+// PlatformLeaderboardsModel.UploadScore, which queues it in LeaderboardScoreUploader. PSN has no board for our ids, so
+// the upload fails, and the uploader keeps it in ScoresToUpload.dat and retries every session. Return early for our
+// ids. Second guard, for scores queued before this hook existed: NativePS4LeaderboardsHandler.UploadScore reports
+// "Ok" for them at once, which takes them out of the queue.
+
+#define CUSTOM_LEVEL_PREFIX "custom_level_"
+
+static int is_custom_level_id(Il2CppString *id)
+{
+    char buf[sizeof(CUSTOM_LEVEL_PREFIX)];
+    return id && strcmp(utf8(id, buf, sizeof(buf)), CUSTOM_LEVEL_PREFIX) == 0;
+}
+
+typedef void (*upload_score_fn)(void *self, void *beatmap_key, int32_t multiplied, int32_t modified,
+                                int32_t max_possible, bool full_combo, int32_t good_cuts, int32_t bad_cuts,
+                                int32_t missed, int32_t max_combo, float energy, void *modifiers, const MethodInfo *mi);
+static upload_score_fn orig_upload_score;
+
+static void hook_upload_score(void *self, void *beatmap_key, int32_t multiplied, int32_t modified, int32_t max_possible,
+                              bool full_combo, int32_t good_cuts, int32_t bad_cuts, int32_t missed, int32_t max_combo,
+                              float energy, void *modifiers, const MethodInfo *mi)
+{
+    if (beatmap_key && is_custom_level_id(AT(beatmap_key, 0x10, Il2CppString *))) { // BeatmapKey.levelId
+        LOG("levels: score %d for a custom level kept local (no leaderboard upload)", modified);
+        return;
+    }
+    orig_upload_score(self, beatmap_key, multiplied, modified, max_possible, full_combo, good_cuts, bad_cuts, missed,
+                      max_combo, energy, modifiers, mi);
+}
+
+typedef void *(*handler_upload_fn)(void *self, void *score_data, void *completion, const MethodInfo *mi);
+static handler_upload_fn orig_handler_upload;
+
+static void *hook_handler_upload(void *self, void *score_data, void *completion, const MethodInfo *mi)
+{
+    // ScoreData.beatmapKey (+0x18) .levelId (+0x10)
+    if (!score_data || !completion || !is_custom_level_id(AT(score_data, 0x28, Il2CppString *)))
+        return orig_handler_upload(self, score_data, completion, mi);
+    int32_t ok = 0; // UploadScoreResult.Ok
+    void *args[1] = {&ok};
+    call("UploadScoreCompletionHandler.Invoke", method_of(bridge_object_class(completion), "Invoke", 1), completion,
+         args);
+    LOG("levels: dropped a queued leaderboard upload for a custom level");
+    return NULL; // LeaderboardScoreUploader ignores the request
+}
+
 // --- The pack ----------------------------------------------------------------------------------------------------
 
 static void *g_pack;          // BeatmapLevelPack, rooted by g_pack_root
@@ -1120,6 +1168,10 @@ int levels_install_hooks(void)
                           (void **)&orig_load_all_packs);
     failed += hook_method("", "LevelFilteringNavigationController", "SetupBeatmapLevelPacks", 0,
                           (void *)hook_setup_packs, (void **)&orig_setup_packs);
+    failed += hook_method("", "PlatformLeaderboardsModel", "UploadScore", 11, (void *)hook_upload_score,
+                          (void **)&orig_upload_score);
+    failed += hook_method("", "NativePS4LeaderboardsHandler", "UploadScore", 2, (void *)hook_handler_upload,
+                          (void **)&orig_handler_upload);
     failed += hook_method("BGLib.Polyglot", "LocalizationModel", "TryGet", 3, (void *)hook_localization_try_get,
                           (void **)&orig_localization_try_get);
     failed += hook_method("", "BeatmapLevelLoader", "LoadBeatmapLevelDataAsync", 3, (void *)hook_load_level_data,

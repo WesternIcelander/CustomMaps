@@ -15,7 +15,7 @@ Background, decisions and reasoning so far: `HANDOFF.md`. This file replaces its
 | Versions | ✅ Known from FPFCMode (see Environment) |
 | Game dump, IL2CPP dump, build image, console access | ✅ Shared with FPFCMode, nothing to redo |
 | Recon | ✅ Step 1 done: `docs/ps4-custom-levels.md` (summary + hook set) and `docs/recon/` (details) |
-| Plugin code | ✅ Steps 2–8: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow. Step 9 is next |
+| Plugin code | ✅ Steps 2–9: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow, local scores. Step 10 is next |
 
 ## Environment
 
@@ -165,9 +165,16 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
    console: Exosphere shows Standard, Lightshow and Lawless with their icons and hints; Lightshow plays lights only, Lawless
    plays notes and walls; Accelerate now has its 2 Lawless difficulties. That scores on them survive a restart is checked
    with step 9, which is where custom-level scores are saved at all.
-9. **Local scores.** H6. Finishing a custom level saves its score like a built-in level: it shows in the level detail after
-   returning to the menu, and survives a game restart. Nothing for our ids lands in `ScoresToUpload.dat`. Scores on
-   Lawless / Lightshow difficulties survive a reload (or are knowingly lost: see risk 5).
+9. ✅ **Local scores.** Done 2026-12-17. The game already saves custom-level scores in `PlayerData` like built-in ones
+   (`ProcessScore` → `UpdateScoreData`); nothing was needed for that. Checked with log-only probes in `src/probe.c` on
+   `PlayerData.GetOrCreatePlayerLevelStatsData` and `PlayerLevelStatsData.UpdateScoreData`: Art Of The Devil, cleared in
+   step 7, still has `playCount=1, valid=1` several game restarts later, and Exosphere's Lightshow difficulty, cleared
+   now, keeps its stats across a restart (so risk 5 doesn't happen: Lawless / Lightshow exist before `PlayerData` loads).
+   H6 (Siggi, 2026-12-17: custom scores must never reach PSN, a signed-in jailbroken console could be banned): a pre-hook
+   on `PlatformLeaderboardsModel.UploadScore` returns for `custom_level_` ids before the score is queued (logged as "kept
+   local"), and `NativePS4LeaderboardsHandler.UploadScore` answers "Ok" for any custom score queued before, which drops it
+   from `ScoresToUpload.dat` without a network call. Not seen: a score above 0 (FPFC can't cut notes; same code path) and
+   the stats panel itself (`PlatformLeaderboardViewController`'s `LevelStatsView`, outside FPFC's view).
 10. **Robustness.** Bad JSON, missing files, 360Degree (skipped), the other characteristics (OneSaber, Legacy, NoArrows), environments the PS4 doesn't have, beatmaps with no version field, mixed versions in one map. Then the
    whole 1,387-map library: load time, memory, and a menu that stays responsive. The scan reads every difficulty
    file to hash it (the host run over the library takes ~1 min on the PC); likely needs a hash cache like SongCore's,
