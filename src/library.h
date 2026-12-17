@@ -7,18 +7,22 @@
 #define CM_LEVELS_DIR "/data/beatsaber/CustomLevels"
 #define CM_DATA_DIR   "/data/beatsaber/custommaps" // the plugin's own files
 #define CM_DEFAULT_COVER CM_DATA_DIR "/default-cover.png" // for maps whose cover is missing or not an image
+#define CM_HASH_CACHE    CM_DATA_DIR "/hash-cache.tsv"    // folder hashes, so unchanged maps aren't read again
 
 typedef struct LibraryMap {
     char folder[256];    // folder name (UTF-8)
     char *info;          // Info.dat text, UTF-8 without a BOM
     int version_major;   // Info.dat version major, -1 if none
     char level_id[320];  // custom_level_<SHA1>, plus _<folder> for a duplicate (as SongCore does)
+    char hash[41];       // the SHA1 alone
+    unsigned long long stamp; // fingerprint of the hashed files (maphash.h)
 } LibraryMap;
 
 typedef struct Library {
     LibraryMap *maps;    // sorted by folder name
     int count;
     int folders;         // folders seen, incl. ones without a usable Info.dat
+    int hashed;          // maps whose files were read and hashed (the rest came from the cache)
     uint32_t scan_ms;
 } Library;
 

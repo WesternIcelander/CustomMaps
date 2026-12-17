@@ -15,7 +15,7 @@ Background, decisions and reasoning so far: `HANDOFF.md`. This file replaces its
 | Versions | ✅ Known from FPFCMode (see Environment) |
 | Game dump, IL2CPP dump, build image, console access | ✅ Shared with FPFCMode, nothing to redo |
 | Recon | ✅ Step 1 done: `docs/ps4-custom-levels.md` (summary + hook set) and `docs/recon/` (details) |
-| Plugin code | ✅ Steps 2–9: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow, local scores. Step 10 is next |
+| Plugin code | ✅ Steps 2–10: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow, local scores, robustness and the full library. Step 11 (later) is open |
 
 ## Environment
 
@@ -175,10 +175,22 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
    local"), and `NativePS4LeaderboardsHandler.UploadScore` answers "Ok" for any custom score queued before, which drops it
    from `ScoresToUpload.dat` without a network call. Not seen: a score above 0 (FPFC can't cut notes; same code path) and
    the stats panel itself (`PlatformLeaderboardViewController`'s `LevelStatsView`, outside FPFC's view).
-10. **Robustness.** Bad JSON, missing files, 360Degree (skipped), the other characteristics (OneSaber, Legacy, NoArrows), environments the PS4 doesn't have, beatmaps with no version field, mixed versions in one map. Then the
-   whole 1,387-map library: load time, memory, and a menu that stays responsive. The scan reads every difficulty
-   file to hash it (the host run over the library takes ~1 min on the PC); likely needs a hash cache like SongCore's,
-   and H2 must not block startup for long (today it waits up to 30 s for the scan).
+10. ✅ **Robustness.** Done 2026-12-17. The whole library (1,387 maps, 13 GB without Cinema/Theater videos) is on the
+   console and loads: every folder becomes a level; the only log lines are 3 covers that are missing on the PC too.
+   - **Hash cache** `/data/beatsaber/custommaps/hash-cache.tsv` (folder, fingerprint of the hashed files' names, sizes and
+     modification times, hash). First scan of the library: 85 s; with the cache: 0.9–1.4 s, done long before the game
+     needs it. Changed or new maps are hashed again; the host test still matches `tools/maphash.js` for all maps.
+   - **Startup no longer waits for a slow scan:** H2 waits at most 3 s (once). If the scan is still running, the models are
+     kept and H3 adds the pack when Solo opens after the scan. Building 1,387 levels takes 2.4–2.8 s on the main thread
+     (during the startup load, or at that first Solo open). RAM on the overlay: 34–35 %, as with 15 maps.
+   - **Broken maps:** a bad Info.dat or a missing song skips the map (logged). A difficulty whose beatmap (or named v4
+     lightshow) file is missing is left out: playing one crashed the game. A map with no playable difficulty left is
+     skipped. A beatmap file with bad JSON shows its level, but Play does nothing and the game stays fine (the game's
+     own behaviour).
+   - **Played on the console:** One Saber (Elixia), Legacy (World's Smallest Violin), No Arrows with mixed beatmap
+     versions 2.6 / 3.3 (Never Gonna Die), an environment the PS4 doesn't have (Paradise, ColdplayEnvironment → the
+     default, as on PC), beatmaps without a version field (I'm Born to Run). 360Degree difficulties are skipped (11 maps).
+     Environments the PS4 lacks, in the library: Origins, ColdplayEnvironment, GridEnvironment, HipHopMixtape2Environment.
 11. **Later / nice to have:** reload without restarting the game, sort and search, a PC-side batch upload tool
     (Node: BeatSaver zip → unzip → FTP), an online scoreboard.
 

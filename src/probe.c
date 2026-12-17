@@ -482,7 +482,6 @@ static void hook_crossfade(void *self, void *clip, float volume, float start, fl
 // --- Local scores: PlayerData stats for custom levels (step 9) ----------------------------------------------
 
 #define RVA_PLAYER_DATA_GET_OR_CREATE_STATS 0x009C44B0u // PlayerData.GetOrCreatePlayerLevelStatsData(in BeatmapKey)
-#define RVA_LEVEL_STATS_UPDATE_SCORE_DATA   0x009CB680u // PlayerLevelStatsData.UpdateScoreData(int, int, bool, Rank)
 
 static void log_stats(const char *what, void *stats)
 {
@@ -517,20 +516,6 @@ static void *hook_get_stats(void *self, void *beatmap_key, const MethodInfo *mi)
     return stats;
 }
 
-typedef void (*update_score_fn)(void *self, int32_t score, int32_t max_combo, uint8_t full_combo, int32_t rank,
-                                const MethodInfo *mi);
-static update_score_fn orig_update_score;
-
-static void hook_update_score(void *self, int32_t score, int32_t max_combo, uint8_t full_combo, int32_t rank,
-                              const MethodInfo *mi)
-{
-    orig_update_score(self, score, max_combo, full_combo, rank, mi);
-    if (self) {
-        LOG("probe: UpdateScoreData(score=%d, maxCombo=%d, fullCombo=%d, rank=%d)", score, max_combo, full_combo, rank);
-        log_stats("stats after UpdateScoreData", self);
-    }
-}
-
 static int hook_rva(const char *name, uint32_t rva, void *replacement, void **orig)
 {
     return hook_install(name, il2cpp_module.base + rva, replacement, orig) ? 0 : 1;
@@ -561,8 +546,6 @@ int probe_install_hooks(void)
                        (void **)&orig_crossfade);
     failed += hook_rva("PlayerData.GetOrCreatePlayerLevelStatsData", RVA_PLAYER_DATA_GET_OR_CREATE_STATS,
                        (void *)hook_get_stats, (void **)&orig_get_stats);
-    failed += hook_rva("PlayerLevelStatsData.UpdateScoreData", RVA_LEVEL_STATS_UPDATE_SCORE_DATA, (void *)hook_update_score,
-                       (void **)&orig_update_score);
 #if CM_PROBES
     failed += hook_named("", "BeatmapLevelsModel", "LoadAllBeatmapLevelPacks", 0, (void *)hook_load_all_packs,
                          (void **)&orig_load_all_packs);

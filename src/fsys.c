@@ -97,6 +97,16 @@ long fs_file_size(const char *path)
     return (long)st.st_size;
 }
 
+int fs_stat(const char *path, long *size, long long *mtime_ns)
+{
+    OrbisKernelStat st;
+    if (sceKernelStat(path, &st) != 0 || (st.st_mode & S_IFMT_) != S_IFREG_)
+        return -1;
+    *size = (long)st.st_size;
+    *mtime_ns = (long long)st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec;
+    return 0;
+}
+
 int fs_write_file(const char *path, const void *data, size_t len)
 {
     char dir[512];

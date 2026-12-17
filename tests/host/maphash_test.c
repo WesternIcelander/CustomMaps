@@ -13,7 +13,7 @@ static void one(const char *name, void *ctx)
     (void)ctx;
     MapInfo m;
     snprintf(dir, sizeof(dir), "%s/%s", g_root, name);
-    if (map_read(dir, &m) == 0)
+    if (map_read(dir, NULL, &m) == 0)
         printf("%s  %s\n", m.hash, dir);
     else
         printf("ERROR %s  %s\n", m.error, dir);

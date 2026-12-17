@@ -27,7 +27,9 @@
 #define DEFAULT_ENVIRONMENT                "DefaultEnvironment"
 #define DEFAULT_ALL_DIRECTIONS_ENVIRONMENT "GlassDesertEnvironment"
 
-#define LIBRARY_WAIT_MS 30000
+// How long H2 (game startup) waits for the library scan. A scan that takes longer (the first one over a big library
+// hashes every difficulty file; later ones use the hash cache) gets its pack added when Solo opens (H3).
+#define LIBRARY_WAIT_MS 3000
 
 typedef void (*method0_fn)(void *self, const MethodInfo *mi);
 typedef void (*method1_fn)(void *self, void *a, const MethodInfo *mi);
@@ -527,7 +529,8 @@ typedef struct LevelParts {
     void *color_schemes[MAX_COLOR_SCHEMES];
     int n_color_schemes, color_scheme_uses;
     int difficulties;
-    char skipped[256]; // difficulties of characteristics the game doesn't have
+    char skipped[256]; // difficulties left out: characteristics the game doesn't have, missing files
+    const char *folder; // the map's folder (full path)
 } LevelParts;
 
 static void note_skipped(LevelParts *p, Il2CppString *characteristic_name, int count)
@@ -536,6 +539,25 @@ static void note_skipped(LevelParts *p, Il2CppString *characteristic_name, int c
     utf8(characteristic_name, name, sizeof(name));
     snprintf(item, sizeof(item), "%s%s x%d", p->skipped[0] ? ", " : "", name[0] ? name : "(no name)", count);
     strncat(p->skipped, item, sizeof(p->skipped) - strlen(p->skipped) - 1);
+}
+
+// A difficulty whose beatmap (or named v4 lightshow) file is missing is left out: playing it crashes the game.
+static int files_present(LevelParts *p, Il2CppString *beatmap, Il2CppString *lightshow)
+{
+    Il2CppString *names[2] = {beatmap, lightshow};
+    for (int i = 0; i < 2; i++) {
+        char name[256], path[1024], item[300];
+        utf8(names[i], name, sizeof(name));
+        if (!name[0] && i == 1)
+            continue; // no lightshow file named
+        snprintf(path, sizeof(path), "%s/%s", p->folder, name);
+        if (name[0] && fs_is_file(path))
+            continue;
+        snprintf(item, sizeof(item), "%sa difficulty (file '%s' missing)", p->skipped[0] ? ", " : "", name);
+        strncat(p->skipped, item, sizeof(p->skipped) - strlen(p->skipped) - 1);
+        return 0;
+    }
+    return 1;
 }
 
 static void add_basic_data(LevelParts *p, void *ch, int difficulty, float njs, float offset, Il2CppString *env,
@@ -620,7 +642,7 @@ static void read_v2(LevelParts *p, void *sd)
         for (int j = 0; j < array_len(diffs); j++) {
             void *d = array_at(diffs, j);
             int difficulty = difficulty_from_name(AT(d, 0x10, Il2CppString *));
-            if (difficulty < 0)
+            if (difficulty < 0 || !files_present(p, AT(d, 0x20, Il2CppString *), NULL)) // _beatmapFilename
                 continue;
             int env_idx = use_list ? AT(d, 0x34, int32_t) : AT(ch, 0x44, uint8_t) ? 1 : 0; // containsRotationEvents
             Il2CppString *env = env_idx >= 0 && env_idx < n_envs ? envs[env_idx]
@@ -680,8 +702,8 @@ static void read_v4(LevelParts *p, void *sd)
             continue;
         }
         int difficulty = difficulty_from_name(AT(d, 0x18, Il2CppString *));
-        if (difficulty < 0)
-            continue;
+        if (difficulty < 0 || !files_present(p, AT(d, 0x48, Il2CppString *), AT(d, 0x40, Il2CppString *)))
+            continue; // beatmapDataFilename, lightshowDataFilename
         Il2CppArray *d_mappers = AT(d, 0x20, Il2CppArray *), *d_lighters = AT(d, 0x28, Il2CppArray *); // beatmapAuthors
         Il2CppString *mappers[32], *lighters[32];
         int nm = add_distinct(mappers, 0, 32, d_mappers), nl = add_distinct(lighters, 0, 32, d_lighters);
@@ -727,6 +749,9 @@ static void *build_level(const LibraryMap *map)
 {
     LevelParts p;
     memset(&p, 0, sizeof(p));
+    char folder[600];
+    snprintf(folder, sizeof(folder), "%s/%s", CM_LEVELS_DIR, map->folder);
+    p.folder = folder;
     int v4;
     void *sd = read_save_data(map, &v4);
     if (!sd) {
@@ -982,13 +1007,8 @@ static void *g_pack;          // BeatmapLevelPack, rooted by g_pack_root
 static uint32_t g_pack_root;
 static int g_pack_tried;
 
-static void *build_pack(void *levels_model)
+static void *build_pack(void *levels_model, const Library *lib)
 {
-    const Library *lib = library_wait(LIBRARY_WAIT_MS);
-    if (!lib) {
-        LOG("levels: the library scan didn't finish within %d s, no custom levels", LIBRARY_WAIT_MS / 1000);
-        return NULL;
-    }
     if (lib->count == 0 || !resolve())
         return NULL;
     if (!g_characteristics || !g_environments) {
@@ -1081,19 +1101,57 @@ static void make_owned(void *model)
 
 static method0_fn orig_load_all_packs;
 
+static void add_pack_to_model(void *model)
+{
+    add_to_repository(model, 0x50); // _allLoadedBeatmapLevelsRepository
+    add_to_repository(model, 0x58); // _allExistingBeatmapLevelsRepository
+    make_owned(model);
+    LOG("levels: BeatmapLevelsModel %p: pack added", model);
+}
+
+// BeatmapLevelsModels that loaded their packs before ours existed (the scan was still running), rooted.
+static uint32_t g_waiting_models[4];
+static int g_waiting_count;
+
+// Builds the pack once the scan is done (waiting up to wait_ms for it). Returns 1 when the pack exists.
+static int ensure_pack(void *model, uint32_t wait_ms)
+{
+    if (g_pack || g_pack_tried)
+        return g_pack != NULL;
+    const Library *lib = library_wait(wait_ms);
+    if (!lib)
+        return 0;
+    g_pack_tried = 1;
+    g_pack = build_pack(model, lib);
+    return g_pack != NULL;
+}
+
 static void hook_load_all_packs(void *self, const MethodInfo *mi)
 {
     orig_load_all_packs(self, mi);
-    if (!g_pack_tried) {
-        g_pack_tried = 1;
-        g_pack = build_pack(self);
+    if (ensure_pack(self, g_waiting_count ? 0 : LIBRARY_WAIT_MS)) { // a model already waits: don't wait again
+        add_pack_to_model(self);
+    } else if (!g_pack_tried && g_waiting_count < (int)(sizeof(g_waiting_models) / sizeof(g_waiting_models[0]))) {
+        g_waiting_models[g_waiting_count++] = il2cpp.gchandle_new(self, false);
+        LOG("levels: the library scan is still running; custom levels come when Solo opens");
     }
-    if (!g_pack)
+}
+
+// The scan finished after the game loaded its packs: build ours now and give it to those models.
+static void add_late_pack(void)
+{
+    if (g_pack || g_pack_tried || !g_waiting_count)
         return;
-    add_to_repository(self, 0x50); // _allLoadedBeatmapLevelsRepository
-    add_to_repository(self, 0x58); // _allExistingBeatmapLevelsRepository
-    make_owned(self);
-    LOG("levels: BeatmapLevelsModel %p: pack added", self);
+    void *first = il2cpp.gchandle_get_target(g_waiting_models[0]);
+    if (!ensure_pack(first, 0))
+        return; // still scanning: try again next time
+    for (int i = 0; i < g_waiting_count; i++) {
+        void *model = il2cpp.gchandle_get_target(g_waiting_models[i]);
+        if (g_pack && model)
+            add_pack_to_model(model);
+        il2cpp.gchandle_free(g_waiting_models[i]);
+    }
+    g_waiting_count = 0;
 }
 
 // --- H3: LevelFilteringNavigationController.SetupBeatmapLevelPacks, post -----------------------------------------
@@ -1104,6 +1162,7 @@ static method0_fn orig_setup_packs;
 
 static void hook_setup_packs(void *self, const MethodInfo *mi)
 {
+    add_late_pack();
     orig_setup_packs(self, mi);
     if (!g_pack || !AT(self, 0x119, uint8_t)) // _enableCustomLevels
         return;

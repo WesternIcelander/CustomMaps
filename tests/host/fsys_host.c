@@ -65,6 +65,16 @@ long fs_file_size(const char *path)
     return stat(path, &st) == 0 && S_ISREG(st.st_mode) ? (long)st.st_size : -1;
 }
 
+int fs_stat(const char *path, long *size, long long *mtime_ns)
+{
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
+        return -1;
+    *size = (long)st.st_size;
+    *mtime_ns = (long long)st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec;
+    return 0;
+}
+
 int fs_write_file(const char *path, const void *data, size_t len)
 {
     FILE *f = fopen(path, "wb");

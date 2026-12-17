@@ -15,6 +15,8 @@ int fs_hash_file(const char *path, Sha1 *s);
 int fs_read_head(const char *path, void *buf, int n);
 // Size of a regular file, or -1.
 long fs_file_size(const char *path);
+// Size and modification time (ns since the epoch) of a regular file. Returns 0 on success.
+int fs_stat(const char *path, long *size, long long *mtime_ns);
 // Creates or replaces a file (and its parent directory, one level). Returns 0 on success.
 int fs_write_file(const char *path, const void *data, size_t len);
 // Calls fn for every subdirectory of dir (not . or ..). Returns the number found, or -1 if dir can't be opened.

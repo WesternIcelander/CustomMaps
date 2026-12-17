@@ -8,14 +8,23 @@
 
 #include <stddef.h>
 
+// What the hash cache knows about a folder: its files' fingerprint when it was hashed, and the hash.
+typedef struct MapHashHint {
+    unsigned long long stamp;
+    char hash[41];
+} MapHashHint;
+
 typedef struct MapInfo {
     char *info;         // Info.dat text without a BOM, NUL-terminated (malloc'd); NULL on error
     size_t info_len;
     char hash[41];      // 40 upper-case hex digits
     int version_major;  // major of "_version" / "version", -1 if missing or not a string
+    unsigned long long stamp; // fingerprint of the hashed files: names, sizes, modification times
+    int cached;         // 1 if the hash came from the hint
     char error[160];    // empty if the map was read
 } MapInfo;
 
-// Returns 0 on success; on failure, error says why.
-int map_read(const char *dir, MapInfo *out);
+// Returns 0 on success; on failure, error says why. With a hint whose stamp matches the files, the hash is taken
+// from it instead of reading the difficulty files (NULL: always hash).
+int map_read(const char *dir, const MapHashHint *hint, MapInfo *out);
 void map_info_free(MapInfo *m);
