@@ -15,7 +15,7 @@ Background, decisions and reasoning so far: `HANDOFF.md`. This file replaces its
 | Versions | ✅ Known from FPFCMode (see Environment) |
 | Game dump, IL2CPP dump, build image, console access | ✅ Shared with FPFCMode, nothing to redo |
 | Recon | ✅ Step 1 done: `docs/ps4-custom-levels.md` (summary + hook set) and `docs/recon/` (details) |
-| Plugin code | ✅ Steps 2–12: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow, local scores, robustness, the full library, reload and required mods. Next: 13 (environments) |
+| Plugin code | ✅ Steps 2–12: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow, local scores, robustness, the full library, reload and required mods. Next: 13 (environments), 14 (mod menu) |
 
 ## Environment
 
@@ -239,7 +239,21 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
     GridEnvironment, HipHopMixtape2Environment (9 maps). Each user runs the tool on their own PC install; no game files
     are shared.
 
-14. **Later / possibly separate projects.** Siggi may give 2–3 below (batch upload tool, scoreboard) their own
+14. **Mod menu** (Siggi, 2026-12-17: a step). As on PC (BSML's menu buttons, the "Mods" panel left of the main
+    menu): a panel on the main menu's left screen with one button per mod. CustomMaps owns the panel and offers it
+    to other plugins through `custommaps.h`; mods that want a button (BeatSaverDownloader, Chroma, …) depend on
+    CustomMaps for it, which is fine: anyone modding Beat Saber on PS4 has CustomMaps anyway. The other direction
+    stays: CustomMaps works with no other mod loaded, and a mod loaded without CustomMaps does nothing harmful.
+    - Interface (sketch): `custommaps_add_menu_button(label, hint, callback, context)`, callable any time; the
+      callback runs on the game's main thread when the button is pressed. The mod opens its own screen from there
+      (e.g. present a view controller the way step 12 presents its dialog). Later perhaps a settings page per mod
+      with toggles, as BSML's Mod Settings.
+    - Recon first: how the PS4 2.04 main menu builds its screens (`MainFlowCoordinator`, `MainMenuViewController`,
+      what the left screen shows now), which game button prefab to clone, and how to keep the panel working with
+      the controller and in the headset (FPFC for automation). CustomMaps' own entries could live there too (reload
+      the library, show what failed to load).
+
+15. **Later / possibly separate projects.** Siggi may give 2–3 below (batch upload tool, scoreboard) their own
     project and git repository (not decided, 2026-12-17). 4 and 5 have their own repositories since 2026-12-17:
     `../BeatSaverDownloader` and `../Chroma`, each with the bridge and CustomMaps as submodules.
     1. **Sort and search** in Custom Levels. Search already works in Solo → All Songs (custom and built-in songs
