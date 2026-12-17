@@ -199,6 +199,13 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
       DirectX shaders can't run on PS4; materials would have to use the PS4 game's shaders of the same name), and
       scripts (environment components the PS4 build left out or changed). In the library: Origins, ColdplayEnvironment,
       GridEnvironment, HipHopMixtape2Environment (9 maps).
+    - **BeatSaver downloader** (Siggi, 2026-12-17): a separate plugin, as on PC (BeatSaverDownloader next to SongCore),
+      that searches BeatSaver and downloads maps into `/data/beatsaber/CustomLevels/`. Kept apart so its network code,
+      unzip and UI can't break map loading, and CustomMaps never touches the network. CustomMaps provides "reload without
+      restarting the game" (rescan with the hash cache, rebuild the pack), which the downloader triggers after a
+      download through a small optional interface; CustomMaps keeps working without the downloader. Do the reload first.
+      First check for the downloader: whether HTTPS to BeatSaver works from a PS4 plugin (certificate validation with the
+      console's built-in certificates).
 
 ## Risks
 
