@@ -108,3 +108,25 @@ int fs_list_dirs(const char *dir, fs_dir_fn fn, void *ctx)
     closedir(d);
     return found;
 }
+
+int fs_list_entries(const char *dir, fs_entry_fn fn, void *ctx)
+{
+    DIR *d = opendir(dir);
+    if (!d)
+        return -1;
+    int found = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+            continue;
+        char p[1024];
+        struct stat st;
+        snprintf(p, sizeof(p), "%s/%s", dir, e->d_name);
+        if (stat(p, &st) != 0)
+            continue;
+        found++;
+        fn(e->d_name, S_ISDIR(st.st_mode), ctx);
+    }
+    closedir(d);
+    return found;
+}

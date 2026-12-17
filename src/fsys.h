@@ -26,3 +26,6 @@ int fs_write_file(const char *path, const void *data, size_t len);
 // Calls fn for every subdirectory of dir (not . or ..). Returns the number found, or -1 if dir can't be opened.
 typedef void (*fs_dir_fn)(const char *name, void *ctx);
 int fs_list_dirs(const char *dir, fs_dir_fn fn, void *ctx);
+// Calls fn for every entry of dir (files and folders, without . and ..). Returns the count, or -1.
+typedef void (*fs_entry_fn)(const char *name, int is_dir, void *ctx);
+int fs_list_entries(const char *dir, fs_entry_fn fn, void *ctx);
