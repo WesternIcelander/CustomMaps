@@ -266,8 +266,8 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
     - **API version 2** (Siggi, 2026-12-17: plugins request a reload by calling, not by writing a file):
       `custommaps_request_reload()` sets a flag the per-frame tick picks up, with no disk access. The reload file
       stays for tools outside the console (an upload over FTP). Reload songs uses the call.
-    - Open: the buttons are the Practice button's style (small text, underlined). A boxed style or a "Mods" title,
-      and settings pages per mod, if wanted.
+    - The buttons keep the Practice button's style (small text, underlined): fine (Siggi, 2026-12-17). Settings
+      pages per mod, if wanted later.
 
 14. **Environments the PS4 lacks** (Siggi, 2026-12-17: a step): a tool that extracts them from a PC install the user owns and
     writes files for `/data/beatsaber/environments/`, which the plugin registers. First a feasibility check: compare
@@ -287,10 +287,9 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
     4. **BeatSaver downloader** (Siggi, 2026-12-17): a separate plugin, as on PC (BeatSaverDownloader next to SongCore),
        that searches BeatSaver and downloads maps into `/data/beatsaber/CustomLevels/`. Kept apart so its network code,
        unzip and UI can't break map loading, and CustomMaps never touches the network. CustomMaps provides "reload without
-       restarting the game" (step 11), which the downloader triggers after a download by writing
-       `/data/beatsaber/custommaps/reload`; CustomMaps keeps working without the downloader.
-       First check for the downloader: whether HTTPS to BeatSaver works from a PS4 plugin (certificate validation with the
-       console's built-in certificates).
+       restarting the game" (step 11), which the downloader triggers after a download with
+       `custommaps_request_reload`; CustomMaps keeps working without the downloader. HTTPS to BeatSaver works with the
+       console's own certificates (checked by the downloader session, 2026-12-17).
     5. **Chroma** (Siggi, 2026-12-17): a separate plugin, as on PC. Colors per note, light event and wall from the
        beatmaps' `customData.color` first (370 maps use Chroma, e.g. Respectless); environment changes (moving,
        duplicating, hiding objects) later if at all. Registers the "Chroma" capability with CustomMaps.
