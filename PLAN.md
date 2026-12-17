@@ -15,7 +15,7 @@ Background, decisions and reasoning so far: `HANDOFF.md`. This file replaces its
 | Versions | ✅ Known from FPFCMode (see Environment) |
 | Game dump, IL2CPP dump, build image, console access | ✅ Shared with FPFCMode, nothing to redo |
 | Recon | ✅ Step 1 done: `docs/ps4-custom-levels.md` (summary + hook set) and `docs/recon/` (details) |
-| Plugin code | ✅ Steps 2–10: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow, local scores, robustness and the full library. Step 11 (later) is open |
+| Plugin code | ✅ Steps 2–10: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow, local scores, robustness and the full library. Next: step 11 (reload), 12 (required mods), 13 (environments) |
 
 ## Environment
 
@@ -191,32 +191,44 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
      versions 2.6 / 3.3 (Never Gonna Die), an environment the PS4 doesn't have (Paradise, ColdplayEnvironment → the
      default, as on PC), beatmaps without a version field (I'm Born to Run). 360Degree difficulties are skipped (11 maps).
      Environments the PS4 lacks, in the library: Origins, ColdplayEnvironment, GridEnvironment, HipHopMixtape2Environment.
-11. **Later / nice to have:** reload without restarting the game, sort and search, a PC-side batch upload tool
-    (Node: BeatSaver zip → unzip → FTP), an online scoreboard.
-    - **Environments the PS4 lacks** (Siggi, 2026-12-17): a tool that extracts them from a PC install the user owns and
-      writes files for `/data/beatsaber/environments/`, which the plugin registers. First a feasibility check: compare
-      one environment both versions have (e.g. Timbaland) between the PC and PS4 bundles — format, shaders (PC
-      DirectX shaders can't run on PS4; materials would have to use the PS4 game's shaders of the same name), and
-      scripts (environment components the PS4 build left out or changed). In the library: Origins, ColdplayEnvironment,
-      GridEnvironment, HipHopMixtape2Environment (9 maps).
-    - **BeatSaver downloader** (Siggi, 2026-12-17): a separate plugin, as on PC (BeatSaverDownloader next to SongCore),
-      that searches BeatSaver and downloads maps into `/data/beatsaber/CustomLevels/`. Kept apart so its network code,
-      unzip and UI can't break map loading, and CustomMaps never touches the network. CustomMaps provides "reload without
-      restarting the game" (rescan with the hash cache, rebuild the pack), which the downloader triggers after a
-      download through a small optional interface; CustomMaps keeps working without the downloader. Do the reload first.
-      First check for the downloader: whether HTTPS to BeatSaver works from a PS4 plugin (certificate validation with the
-      console's built-in certificates).
-    - **Suggested and required mods** (Siggi, 2026-12-17): as SongCore `ProcessBeatmapRequirements`, per difficulty.
-      A difficulty whose `_requirements` (v4 `requirements`) names a mod that hasn't registered its capability gets
-      Play and Practice greyed out; the level stays listed. CustomMaps offers an optional interface for other plugins
-      (e.g. a Chroma port) to register capabilities. Unlike SongCore, the player can **bypass** a missing requirement
-      and play anyway, after a warning that the map might not work correctly without the mod (often it does: the 2
-      maps requiring Cinema should play fine). A panel lists the difficulty's requirements and suggestions
-      (`_suggestions` never block). In the library: Noodle Extensions 80 maps, Chroma 28 (350 more only suggest it),
-      Mapping Extensions 13, Vivify 10, Cinema 2.
-    - **Chroma** (Siggi, 2026-12-17): a separate plugin, as on PC. Colors per note, light event and wall from the
-      beatmaps' `customData.color` first (370 maps use Chroma, e.g. Respectless); environment changes (moving,
-      duplicating, hiding objects) later if at all. Registers the "Chroma" capability with CustomMaps.
+11. **Reload without restarting the game** (Siggi, 2026-12-17: a step). Rescan `CustomLevels` (fast with the hash
+    cache), rebuild the Custom Levels pack and hand it to the game's models and views again, while the game runs. A
+    way to trigger it from the game (e.g. a button in the Custom Levels view), and a small optional interface other
+    plugins can call (the BeatSaver downloader, after a download). Levels that didn't change keep their objects.
+
+12. **Suggested and required mods** (Siggi, 2026-12-17: a step): as SongCore `ProcessBeatmapRequirements`, per difficulty.
+    A difficulty whose `_requirements` (v4 `requirements`) names a mod that hasn't registered its capability gets
+    Play and Practice greyed out; the level stays listed. CustomMaps offers an optional interface for other plugins
+    (e.g. a Chroma port) to register capabilities. Unlike SongCore, the player can **bypass** a missing requirement
+    and play anyway, after a warning that the map might not work correctly without the mod (often it does: the 2
+    maps requiring Cinema should play fine). A panel lists the difficulty's requirements and suggestions
+    (`_suggestions` never block). In the library: Noodle Extensions 80 maps, Chroma 28 (350 more only suggest it),
+    Mapping Extensions 13, Vivify 10, Cinema 2.
+
+13. **Environments the PS4 lacks** (Siggi, 2026-12-17: a step): a tool that extracts them from a PC install the user owns and
+    writes files for `/data/beatsaber/environments/`, which the plugin registers. First a feasibility check: compare
+    one environment both versions have (e.g. Timbaland) between the PC and PS4 bundles — format, shaders (PC
+    DirectX shaders can't run on PS4; materials would have to use the PS4 game's shaders of the same name), and
+    scripts (environment components the PS4 build left out or changed). In the library: Origins, ColdplayEnvironment,
+    GridEnvironment, HipHopMixtape2Environment (9 maps). Each user runs the tool on their own PC install; no game files
+    are shared.
+
+14. **Later / possibly separate projects.** Siggi may give 2–5 below (batch upload tool, scoreboard,
+    downloader, Chroma) their own project and git repository (not decided, 2026-12-17); until then they stay here.
+    1. **Sort and search** in Custom Levels. Search already works in Solo → All Songs (custom and built-in songs
+       together, checked 2026-12-17).
+    2. **PC-side batch upload tool** (Node: BeatSaver zip → unzip → FTP).
+    3. **Online scoreboard** — never PSN (custom scores must not reach PSN).
+    4. **BeatSaver downloader** (Siggi, 2026-12-17): a separate plugin, as on PC (BeatSaverDownloader next to SongCore),
+       that searches BeatSaver and downloads maps into `/data/beatsaber/CustomLevels/`. Kept apart so its network code,
+       unzip and UI can't break map loading, and CustomMaps never touches the network. CustomMaps provides "reload without
+       restarting the game" (rescan with the hash cache, rebuild the pack), which the downloader triggers after a
+       download through a small optional interface; CustomMaps keeps working without the downloader. Needs step 11.
+       First check for the downloader: whether HTTPS to BeatSaver works from a PS4 plugin (certificate validation with the
+       console's built-in certificates).
+    5. **Chroma** (Siggi, 2026-12-17): a separate plugin, as on PC. Colors per note, light event and wall from the
+       beatmaps' `customData.color` first (370 maps use Chroma, e.g. Respectless); environment changes (moving,
+       duplicating, hiding objects) later if at all. Registers the "Chroma" capability with CustomMaps.
 
 ## Risks
 
