@@ -7,6 +7,7 @@
 // only C holds on to, is rooted with a GC handle; so are a few objects while a level is built.
 
 #include "levels.h"
+#include "memlog.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1843,6 +1844,7 @@ int custommaps_request_reload(void)
 static void hook_tick(void *self, const MethodInfo *mi)
 {
     orig_tick(self, mi);
+    memlog_tick();
     if (!g_pack)
         return; // nothing to reload into before the first pack
     if (__atomic_exchange_n(&g_api_reload, 0, __ATOMIC_ACQ_REL))
