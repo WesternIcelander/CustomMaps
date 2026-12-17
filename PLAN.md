@@ -15,7 +15,7 @@ Background, decisions and reasoning so far: `HANDOFF.md`. This file replaces its
 | Versions | ✅ Known from FPFCMode (see Environment) |
 | Game dump, IL2CPP dump, build image, console access | ✅ Shared with FPFCMode, nothing to redo |
 | Recon | ✅ Step 1 done: `docs/ps4-custom-levels.md` (summary + hook set) and `docs/recon/` (details) |
-| Plugin code | ✅ Steps 2–12: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow, local scores, robustness, the full library, reload and required mods. Next: 13 (environments), 14 (mod menu) |
+| Plugin code | ✅ Steps 2–12: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow, local scores, robustness, the full library, reload and required mods. Next: 13 (mod menu), 14 (environments) |
 
 ## Environment
 
@@ -231,15 +231,7 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
     - In the library: Noodle Extensions 80 maps, Chroma 28 (350 more only suggest it), Mapping Extensions 13, Vivify
       10, Cinema 2.
 
-13. **Environments the PS4 lacks** (Siggi, 2026-12-17: a step): a tool that extracts them from a PC install the user owns and
-    writes files for `/data/beatsaber/environments/`, which the plugin registers. First a feasibility check: compare
-    one environment both versions have (e.g. Timbaland) between the PC and PS4 bundles — format, shaders (PC
-    DirectX shaders can't run on PS4; materials would have to use the PS4 game's shaders of the same name), and
-    scripts (environment components the PS4 build left out or changed). In the library: Origins, ColdplayEnvironment,
-    GridEnvironment, HipHopMixtape2Environment (9 maps). Each user runs the tool on their own PC install; no game files
-    are shared.
-
-14. **Mod menu** (Siggi, 2026-12-17: a step). As on PC (BSML's menu buttons, the "Mods" panel left of the main
+13. **Mod menu** (Siggi, 2026-12-17: a step). As on PC (BSML's menu buttons, the "Mods" panel left of the main
     menu): a panel on the main menu's left screen with one button per mod. CustomMaps owns the panel and offers it
     to other plugins through `custommaps.h`; mods that want a button (BeatSaverDownloader, Chroma, …) depend on
     CustomMaps for it, which is fine: anyone modding Beat Saber on PS4 has CustomMaps anyway. The other direction
@@ -252,6 +244,14 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
       what the left screen shows now), which game button prefab to clone, and how to keep the panel working with
       the controller and in the headset (FPFC for automation). CustomMaps' own entries could live there too (reload
       the library, show what failed to load).
+
+14. **Environments the PS4 lacks** (Siggi, 2026-12-17: a step): a tool that extracts them from a PC install the user owns and
+    writes files for `/data/beatsaber/environments/`, which the plugin registers. First a feasibility check: compare
+    one environment both versions have (e.g. Timbaland) between the PC and PS4 bundles — format, shaders (PC
+    DirectX shaders can't run on PS4; materials would have to use the PS4 game's shaders of the same name), and
+    scripts (environment components the PS4 build left out or changed). In the library: Origins, ColdplayEnvironment,
+    GridEnvironment, HipHopMixtape2Environment (9 maps). Each user runs the tool on their own PC install; no game files
+    are shared.
 
 15. **Later / possibly separate projects.** Siggi may give 2–3 below (batch upload tool, scoreboard) their own
     project and git repository (not decided, 2026-12-17). 4 and 5 have their own repositories since 2026-12-17:
