@@ -14,6 +14,7 @@
 
 #include <orbis/libkernel.h>
 
+#include "api.h"
 #include "bridge/hook.h"
 #include "bridge/il2cpp_bridge.h"
 #include "characteristic_icons.h"
@@ -1204,6 +1205,7 @@ static void *build_pack(void *levels_model, Library *lib)
     }
     g_lib = lib;
     g_map_level = map_level;
+    api_set_library(lib);
     LOG("levels: pack %s: %d levels from %d maps, built in %u ms", PACK_ID, n, lib->count,
         (unsigned)((sceKernelGetProcessTime() - t0) / 1000));
     return g_pack;
@@ -1376,6 +1378,8 @@ static void hook_setup_packs(void *self, const MethodInfo *mi)
 static int g_reload_wanted;
 static uint64_t g_last_scan_us, g_last_poll_us;
 
+void levels_request_reload(const char *why) { request_reload(why); }
+
 static void request_reload(const char *why)
 {
     if (why) {
@@ -1445,6 +1449,7 @@ static void apply_rescan(Library *lib)
     int *old_map_level = g_map_level;
     g_lib = lib;
     g_map_level = map_level;
+    api_set_library(lib);
     for (int i = 0; i < g_models.count; i++) {
         void *model = il2cpp.gchandle_get_target(g_models.handles[i]);
         if (model)
@@ -1917,6 +1922,27 @@ static void check_exports(void)
         return;
     }
     LOG("levels: exports: found by name, off-grid check %s", set(1) ? "on" : "off");
+    custommaps_api_version_fn version = (custommaps_api_version_fn)custommaps_find("custommaps_api_version");
+    custommaps_sha1_hex_fn sha1 = (custommaps_sha1_hex_fn)custommaps_find("custommaps_sha1_hex");
+    custommaps_json_parse_fn parse = (custommaps_json_parse_fn)custommaps_find("custommaps_json_parse");
+    custommaps_json_root_fn root = (custommaps_json_root_fn)custommaps_find("custommaps_json_root");
+    custommaps_json_get_fn get = (custommaps_json_get_fn)custommaps_find("custommaps_json_get");
+    custommaps_json_free_fn free_json = (custommaps_json_free_fn)custommaps_find("custommaps_json_free");
+    if (!version || !sha1 || !parse || !root || !get || !free_json) {
+        LOG("levels: exports: some of API version 1 not found");
+        return;
+    }
+    char hex[41], err[64] = "";
+    sha1("abc", 3, hex);
+    static const char doc[] = "{\"docs\":[{\"id\":\"1a2b\",\"score\":0.5}]}";
+    CmJson *j = parse(doc, sizeof(doc) - 1, err, sizeof(err));
+    const CmJsonNode *docs = j ? get(root(j), "docs") : NULL;
+    const CmJsonNode *first = docs ? docs->child : NULL;
+    const CmJsonNode *id = first ? get(first, "id") : NULL;
+    LOG("levels: exports: API version %d, sha1(abc) %s, json docs[0].id %s%s", version(),
+        strcmp(hex, "A9993E364706816ABA3E25717850C26C9CD0D89D") == 0 ? "ok" : hex,
+        id && id->type == CM_JSON_STRING ? id->str : "missing", err);
+    free_json(j);
 }
 
 int levels_install_hooks(void)

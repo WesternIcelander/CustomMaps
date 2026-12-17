@@ -12,6 +12,8 @@
 #include "game.h"
 #include "log.h"
 #include "levels.h"
+#include "modmenu.h"
+#include "api.h"
 #include "probe.h"
 #include "library.h"
 
@@ -32,7 +34,7 @@ static volatile int g_hooks_failed = -1;
 // Runs on the game's main thread right after il2cpp_init returns, before any managed code.
 static void on_runtime_ready(void)
 {
-    g_hooks_failed = levels_install_hooks() + probe_install_hooks();
+    g_hooks_failed = levels_install_hooks() + modmenu_install_hooks() + probe_install_hooks();
 }
 
 // Name lookup vs the offline dump, for every game method the loader relies on.
@@ -97,6 +99,7 @@ int32_t attr_public attr_entry plugin_load(int32_t argc, const char *argv[])
         LOG("loaded v%x (%s), sys_sdk_proc_info failed", CM_VERSION, CM_GIT_REV);
     }
 
+    api_init();
     library_scan_start(); // native only: reads and hashes the maps while the game starts
     OrbisPthread thread;
     int rc = scePthreadCreate(&thread, NULL, main_thread, NULL, "custommaps_main");

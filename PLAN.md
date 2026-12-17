@@ -15,7 +15,7 @@ Background, decisions and reasoning so far: `HANDOFF.md`. This file replaces its
 | Versions | ✅ Known from FPFCMode (see Environment) |
 | Game dump, IL2CPP dump, build image, console access | ✅ Shared with FPFCMode, nothing to redo |
 | Recon | ✅ Step 1 done: `docs/ps4-custom-levels.md` (summary + hook set) and `docs/recon/` (details) |
-| Plugin code | ✅ Steps 2–12: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow, local scores, robustness, the full library, reload and required mods. Next: 13 (mod menu), 14 (environments) |
+| Plugin code | ✅ Steps 2–13: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow, local scores, robustness, the full library, reload, required mods and the mod menu. Next: 14 (environments) |
 
 ## Environment
 
@@ -231,19 +231,33 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
     - In the library: Noodle Extensions 80 maps, Chroma 28 (350 more only suggest it), Mapping Extensions 13, Vivify
       10, Cinema 2.
 
-13. **Mod menu** (Siggi, 2026-12-17: a step). As on PC (BSML's menu buttons, the "Mods" panel left of the main
-    menu): a panel on the main menu's left screen with one button per mod. CustomMaps owns the panel and offers it
-    to other plugins through `custommaps.h`; mods that want a button (BeatSaverDownloader, Chroma, …) depend on
-    CustomMaps for it, which is fine: anyone modding Beat Saber on PS4 has CustomMaps anyway. The other direction
-    stays: CustomMaps works with no other mod loaded, and a mod loaded without CustomMaps does nothing harmful.
-    - Interface (sketch): `custommaps_add_menu_button(label, hint, callback, context)`, callable any time; the
-      callback runs on the game's main thread when the button is pressed. The mod opens its own screen from there
-      (e.g. present a view controller the way step 12 presents its dialog). Later perhaps a settings page per mod
-      with toggles, as BSML's Mod Settings.
-    - Recon first: how the PS4 2.04 main menu builds its screens (`MainFlowCoordinator`, `MainMenuViewController`,
-      what the left screen shows now), which game button prefab to clone, and how to keep the panel working with
-      the controller and in the headset (FPFC for automation). CustomMaps' own entries could live there too (reload
-      the library, show what failed to load).
+13. ✅ **Mod menu** (Siggi, 2026-12-17: a step). Done 2026-12-17. A panel on the main menu's left screen with one
+    button per mod, as BSML's menu buttons on PC (`src/modmenu.c`). CustomMaps owns it; mods that want a button depend
+    on CustomMaps (anyone modding Beat Saber on PS4 has it). CustomMaps still works with no other mod loaded, and a
+    mod loaded without CustomMaps does nothing harmful. CustomMaps' own button: **Reload songs** (step 11's reload).
+    - **Interface** (`custommaps.h`): `custommaps_add_menu_button(label, fn, context)`, any time from any thread, at
+      most 16; fn(context) runs on the main thread when pressed. `custommaps_menu_flow_coordinator()` returns the
+      MainFlowCoordinator for presenting a mod's own screens.
+    - **How:** the panel is an `Object.Instantiate` copy of the game's OptionsViewController with its three tiles
+      hidden and its Wrapper's HorizontalLayoutGroup replaced by a VerticalLayoutGroup; the buttons are copies of the
+      level detail view's "PracticeButton" (found with `Resources.FindObjectsOfTypeAll`, as BSML does), with the
+      Polyglot localization and hover hints removed. Copies lose what Zenject injected: the VRGraphicRaycaster's
+      `_physicsRaycaster` is copied over. A button calls C through `bridge_new_delegate` (Shared): IL2CPP compiles
+      `Delegate.Invoke` to `invoke_impl(method_code, args..., method)`, so a UnityAction object with those two fields
+      set calls a C function; no constructor, no hook.
+    - **Showing it:** `MainFlowCoordinator.TopViewControllerWillChange` (back from Options, Help) sets the left
+      screen. On the flow's activation (`DidActivate` with addedToHierarchy: game start) the caller presents the
+      views that ProvideInitialViewControllers recorded right after DidActivate returns, so the panel is written into
+      `_providedLeftScreenViewController` instead. Back from Solo, the flow restores its own left view.
+    - On the console: the panel shows at game start, hides under Solo and Options and comes back from them and after a
+      level; Reload songs rescans the library each time. The panel is rebuilt when buttons were added since or the
+      menu scene was reloaded.
+    - **API version 1** (`custommaps_api_version`), for BeatSaverDownloader: `custommaps_map_hash` (SongCore hash
+      of a folder), `custommaps_has_hash` (in the library at the last scan), `custommaps_sha1_hex`, and JSON
+      (`custommaps_json_parse/free/root/get` over json.c, read-only `CmJsonNode` tree). Checked at startup through
+      `custommaps_find`, as another plugin would (`src/api.c`).
+    - Open: the buttons are the Practice button's style (small text, underlined). A boxed style or a "Mods" title,
+      and settings pages per mod, if wanted.
 
 14. **Environments the PS4 lacks** (Siggi, 2026-12-17: a step): a tool that extracts them from a PC install the user owns and
     writes files for `/data/beatsaber/environments/`, which the plugin registers. First a feasibility check: compare

@@ -13,6 +13,12 @@
 #include <string.h>
 #include <orbis/libkernel.h>
 
+// The version of this interface the installed CustomMaps offers (custommaps_api_version). Version 1: everything
+// below. Check it before using what a later version adds.
+#define CUSTOMMAPS_API_VERSION 1
+int custommaps_api_version(void);
+typedef int (*custommaps_api_version_fn)(void);
+
 // Registers a capability: something a map can require in its difficulty's _requirements, named exactly as on PC
 // (SongCore Collections.RegisterCapability), e.g. "Chroma". A difficulty that requires a capability nobody
 // registered asks before it plays ("Play anyway" / "Cancel"). Returns 0 on success.
@@ -24,6 +30,55 @@ typedef int (*custommaps_register_capability_fn)(const char *name);
 // handles those maps turns the check off with enabled = 0. Returns the previous setting (1 = on, the default).
 int custommaps_set_off_grid_check(int enabled);
 typedef int (*custommaps_set_off_grid_check_fn)(int enabled);
+
+// Adds a button to the mod menu, the panel left of the main menu (as the mod buttons on PC). fn(context) runs on the
+// game's main thread when the button is pressed; from there a mod can open its own screen. Buttons appear in the
+// order they were added, the next time the main menu shows. At most 16 buttons; the label is cut at 47 bytes.
+// Returns 0 on success.
+typedef void (*custommaps_menu_fn)(void *context);
+int custommaps_add_menu_button(const char *label, custommaps_menu_fn fn, void *context);
+typedef int (*custommaps_add_menu_button_fn)(const char *label, custommaps_menu_fn fn, void *context);
+
+// The main menu's flow coordinator (MainFlowCoordinator), for presenting a mod's own screens from a menu button's
+// callback (HMUI.FlowCoordinator.PresentFlowCoordinator / PresentViewController). NULL before the main menu first
+// showed. Main thread only.
+void *custommaps_menu_flow_coordinator(void);
+typedef void *(*custommaps_menu_flow_coordinator_fn)(void);
+
+// The SongCore hash of a map folder (absolute path, e.g. /data/beatsaber/CustomLevels/<folder>): 40 upper-case hex
+// digits, as BeatSaver's version hash. Returns 0 on success.
+int custommaps_map_hash(const char *folder_path, char out_hex[41]);
+typedef int (*custommaps_map_hash_fn)(const char *folder_path, char out_hex[41]);
+
+// 1 if a map with this hash (40 hex digits, any case) was in the library at the last scan, else 0. A map copied into
+// CustomLevels since then counts once the library has reloaded (see "Reload" above).
+int custommaps_has_hash(const char *hex);
+typedef int (*custommaps_has_hash_fn)(const char *hex);
+
+// SHA-1 of a buffer: 40 upper-case hex digits.
+void custommaps_sha1_hex(const void *data, size_t len, char out_hex[41]);
+typedef void (*custommaps_sha1_hex_fn)(const void *data, size_t len, char out_hex[41]);
+
+// JSON: parses a whole document into a read-only tree (about 24 bytes of memory per byte of text). Strings are
+// decoded to UTF-8. Walk arrays and objects through child, then next; custommaps_json_get finds an object's member.
+typedef enum { CM_JSON_NULL, CM_JSON_BOOL, CM_JSON_NUMBER, CM_JSON_STRING, CM_JSON_ARRAY, CM_JSON_OBJECT } CmJsonType;
+typedef struct CmJsonNode {
+    CmJsonType type;
+    const char *key;                     // member name inside an object, else NULL
+    const char *str;                     // CM_JSON_STRING
+    double num;                          // CM_JSON_NUMBER, CM_JSON_BOOL (0/1)
+    const struct CmJsonNode *child, *next;
+} CmJsonNode;
+typedef struct CmJson CmJson;
+// NULL on error, with the reason in err.
+CmJson *custommaps_json_parse(const char *text, size_t len, char *err, size_t errcap);
+void custommaps_json_free(CmJson *json);
+const CmJsonNode *custommaps_json_root(const CmJson *json);
+const CmJsonNode *custommaps_json_get(const CmJsonNode *object, const char *key);
+typedef CmJson *(*custommaps_json_parse_fn)(const char *text, size_t len, char *err, size_t errcap);
+typedef void (*custommaps_json_free_fn)(CmJson *json);
+typedef const CmJsonNode *(*custommaps_json_root_fn)(const CmJson *json);
+typedef const CmJsonNode *(*custommaps_json_get_fn)(const CmJsonNode *object, const char *key);
 
 // A raw 3-argument PS4 syscall: the result, or -1 if the kernel reported an error.
 static inline long custommaps_syscall3(long number, long a, long b, long c)
