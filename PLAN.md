@@ -239,8 +239,9 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
     GridEnvironment, HipHopMixtape2Environment (9 maps). Each user runs the tool on their own PC install; no game files
     are shared.
 
-14. **Later / possibly separate projects.** Siggi may give 2–5 below (batch upload tool, scoreboard,
-    downloader, Chroma) their own project and git repository (not decided, 2026-12-17); until then they stay here.
+14. **Later / possibly separate projects.** Siggi may give 2–3 below (batch upload tool, scoreboard) their own
+    project and git repository (not decided, 2026-12-17). 4 and 5 have their own repositories since 2026-12-17:
+    `../BeatSaverDownloader` and `../Chroma`, each with the bridge and CustomMaps as submodules.
     1. **Sort and search** in Custom Levels. Search already works in Solo → All Songs (custom and built-in songs
        together, checked 2026-12-17).
     2. **PC-side batch upload tool** (Node: BeatSaver zip → unzip → FTP).
@@ -248,8 +249,8 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
     4. **BeatSaver downloader** (Siggi, 2026-12-17): a separate plugin, as on PC (BeatSaverDownloader next to SongCore),
        that searches BeatSaver and downloads maps into `/data/beatsaber/CustomLevels/`. Kept apart so its network code,
        unzip and UI can't break map loading, and CustomMaps never touches the network. CustomMaps provides "reload without
-       restarting the game" (rescan with the hash cache, rebuild the pack), which the downloader triggers after a
-       download through a small optional interface; CustomMaps keeps working without the downloader. Needs step 11.
+       restarting the game" (step 11), which the downloader triggers after a download by writing
+       `/data/beatsaber/custommaps/reload`; CustomMaps keeps working without the downloader.
        First check for the downloader: whether HTTPS to BeatSaver works from a PS4 plugin (certificate validation with the
        console's built-in certificates).
     5. **Chroma** (Siggi, 2026-12-17): a separate plugin, as on PC. Colors per note, light event and wall from the
