@@ -1010,6 +1010,18 @@ static const LibraryMap *map_for_level_id(Il2CppString *id)
     return NULL;
 }
 
+static void request_reload(const char *why);
+void levels_request_reload(const char *why) { request_reload(why); }
+
+int levels_map_folder(Il2CppString *level_id, char *out, size_t cap)
+{
+    const LibraryMap *map = map_for_level_id(level_id);
+    if (!map)
+        return -1;
+    snprintf(out, cap, "%s", map->folder);
+    return 0;
+}
+
 // --- H4 / H5: BeatmapLevelLoader.LoadBeatmapLevelDataAsync / CheckBeatmapLevelDataExistsAsync, pre ---------------
 // Both look in _loadedBeatmapLevelDataCache (+0x18) first and only then go to asset bundles. For our levels, put a
 // FileSystemBeatmapLevelData in the cache first; the original then returns it from there.

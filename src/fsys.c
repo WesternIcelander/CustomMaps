@@ -148,3 +148,30 @@ int fs_list_dirs(const char *dir, fs_dir_fn fn, void *ctx)
     sceKernelClose(fd);
     return found;
 }
+
+int fs_remove_tree(const char *path)
+{
+    int fd = sceKernelOpen(path, O_RDONLY_ | O_DIRECTORY_, 0);
+    if (fd < 0)
+        return fs_is_file(path) ? fs_remove(path) : -1;
+    char buf[4096];
+    int n;
+    while ((n = sceKernelGetdents(fd, buf, sizeof(buf))) > 0) {
+        for (int off = 0; off < n;) {
+            KDirent *d = (KDirent *)(buf + off);
+            if (d->d_reclen == 0)
+                break;
+            off += d->d_reclen;
+            if (d->d_fileno == 0 || strcmp(d->d_name, ".") == 0 || strcmp(d->d_name, "..") == 0)
+                continue;
+            char child[1024];
+            snprintf(child, sizeof(child), "%s/%s", path, d->d_name);
+            if (d->d_type == DT_DIR_)
+                fs_remove_tree(child);
+            else
+                sceKernelUnlink(child);
+        }
+    }
+    sceKernelClose(fd);
+    return sceKernelRmdir(path) == 0 ? 0 : -1;
+}

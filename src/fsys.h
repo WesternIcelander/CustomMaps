@@ -19,6 +19,8 @@ long fs_file_size(const char *path);
 int fs_stat(const char *path, long *size, long long *mtime_ns);
 // Deletes a file. Returns 0 on success.
 int fs_remove(const char *path);
+// Removes a folder and everything in it. Returns 0 if the folder is gone.
+int fs_remove_tree(const char *path);
 // Creates or replaces a file (and its parent directory, one level). Returns 0 on success.
 int fs_write_file(const char *path, const void *data, size_t len);
 // Calls fn for every subdirectory of dir (not . or ..). Returns the number found, or -1 if dir can't be opened.

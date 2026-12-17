@@ -266,6 +266,12 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
     - **API version 2** (Siggi, 2026-12-17: plugins request a reload by calling, not by writing a file):
       `custommaps_request_reload()` sets a flag the per-frame tick picks up, with no disk access. The reload file
       stays for tools outside the console (an upload over FTP). Reload songs uses the call.
+    - **Delete button** (Siggi, 2026-12-17, via the BeatSaverDownloader session: as BetterSongList 0.4.2 on modded PC;
+      `src/deletebutton.c`). A trash icon left of Practice in the level detail view (a Practice button copy with the
+      game's own "DeleteIcon" sprite), enabled for custom levels only. It asks in the Solo flow's dialog ("Do you
+      really want to delete …?" Cancel/Delete), deletes the map's folder and reloads the Custom Levels list. Checked
+      on the console with a test copy of a map: Cancel, Delete (folder gone, list reloaded), greyed out for built-in
+      levels.
     - The buttons keep the Practice button's style (small text, underlined): fine (Siggi, 2026-12-17). Settings
       pages per mod, if wanted later.
 
