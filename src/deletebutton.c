@@ -4,7 +4,8 @@
 // Built as BetterSongList does: after StandardLevelDetailView.RefreshContent, once per view, copy the Practice button
 // next to it (first sibling, LayoutElement minWidth 12), replace its text with an "Icon" GameObject holding an
 // HMUI.ImageView (scale 0.69, the text's color, skew 0.2, material "UINoGlow", the game's own sprite "DeleteIcon"), and
-// destroy the text. Every RefreshContent sets it interactable for custom levels only.
+// destroy the text. Every RefreshContent sets it interactable for custom levels only. Deleting is
+// custommaps_delete_map (api.c), which other plugins can call too.
 //
 // The prompt is the game's SimpleDialogPromptViewController of the Solo flow (the one its 360° notice uses), answered
 // through a delegate made by bridge_new_delegate. Main thread only.
@@ -17,9 +18,9 @@
 
 #include "bridge/hook.h"
 #include "bridge/il2cpp_bridge.h"
+#include "custommaps.h"
 #include "levels.h"
 #include "library.h"
-#include "fsys.h"
 #include "log.h"
 
 #define AT(obj, off, type) (*(type *)((uint8_t *)(obj) + (off)))
@@ -243,6 +244,7 @@ static void set_interactable(void *button, int on)
 
 static void *g_prompt_flow;    // the Solo flow coordinator showing our dialog
 static char g_prompt_folder[256];
+static char g_prompt_level[320];
 static char g_prompt_song[128];
 static uint32_t g_prompt_root; // keeps the flow's delegate alive while the dialog is up
 static int g_prompt_info;      // the dialog only informs (an error): its one button closes it
@@ -303,18 +305,11 @@ static void on_answer(void *context, int32_t button, const MethodInfo *method)
             LOG("delete: %s: cancelled", g_prompt_folder);
         return;
     }
-    char path[512];
-    snprintf(path, sizeof(path), "%s/%s", CM_LEVELS_DIR, g_prompt_folder);
-    if (fs_remove_tree(path) != 0) {
-        LOG("delete: %s: couldn't delete the folder", g_prompt_folder);
+    if (custommaps_delete_map(g_prompt_level) != 0) {
         char message[256];
         snprintf(message, sizeof(message), "Deleting \"%s\" failed.", g_prompt_song);
         show_dialog(flow, "Delete map", message, "OK", NULL);
-        levels_request_reload("delete failed, partly deleted?");
-        return;
     }
-    LOG("delete: %s: deleted", g_prompt_folder);
-    levels_request_reload("map deleted");
 }
 
 static void on_click(void *context, const MethodInfo *method)
@@ -335,6 +330,7 @@ static void on_click(void *context, const MethodInfo *method)
         return;
     }
     snprintf(g_prompt_folder, sizeof(g_prompt_folder), "%s", folder);
+    bridge_string_utf8(AT(level, LEVEL_ID, Il2CppString *), g_prompt_level, sizeof(g_prompt_level));
     Il2CppString *song = AT(level, LEVEL_SONG_NAME, Il2CppString *);
     char name[128] = "";
     if (song)

@@ -1923,7 +1923,8 @@ static void check_exports(void)
     custommaps_json_root_fn root = (custommaps_json_root_fn)custommaps_find("custommaps_json_root");
     custommaps_json_get_fn get = (custommaps_json_get_fn)custommaps_find("custommaps_json_get");
     custommaps_json_free_fn free_json = (custommaps_json_free_fn)custommaps_find("custommaps_json_free");
-    if (!version || !sha1 || !parse || !root || !get || !free_json || !custommaps_find("custommaps_request_reload")) {
+    if (!version || !sha1 || !parse || !root || !get || !free_json || !custommaps_find("custommaps_request_reload") ||
+        !custommaps_find("custommaps_delete_map")) {
         LOG("levels: exports: some of API version 2 not found");
         return;
     }

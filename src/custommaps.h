@@ -28,6 +28,14 @@ typedef int (*custommaps_api_version_fn)(void);
 int custommaps_request_reload(void);
 typedef int (*custommaps_request_reload_fn)(void);
 
+// Deletes a custom level's folder from /data/beatsaber/CustomLevels and reloads the Custom Levels list, as the delete
+// button in the level detail view does (like SongCore's Loader.DeleteSong on PC). level_id: the level's id as the game
+// has it ("custom_level_<HASH>", or with "_<folder>" for a duplicate). Doesn't ask: a plugin that offers it to the
+// player asks first. Any thread (the folder is deleted on the calling thread). Returns 0, or -1 if it isn't a custom
+// level in the library or the folder can't be deleted.
+int custommaps_delete_map(const char *level_id);
+typedef int (*custommaps_delete_map_fn)(const char *level_id);
+
 // Registers a capability: something a map can require in its difficulty's _requirements, named exactly as on PC
 // (SongCore Collections.RegisterCapability), e.g. "Chroma". A difficulty that requires a capability nobody
 // registered asks before it plays ("Play anyway" / "Cancel"). Any thread; at most 32. Returns 0 on success

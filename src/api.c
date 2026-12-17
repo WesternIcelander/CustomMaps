@@ -12,6 +12,7 @@
 #include <orbis/libkernel.h>
 
 #include "custommaps.h"
+#include "fsys.h"
 #include "json.h"
 #include "log.h"
 #include "maphash.h"
@@ -46,6 +47,8 @@ void custommaps_sha1_hex(const void *data, size_t len, char out_hex[41])
 static OrbisPthreadMutex g_hash_lock;
 static char (*g_hashes)[41]; // sorted, upper case
 static int g_hash_count;
+typedef struct { char level_id[320]; char folder[256]; } LevelFolder;
+static LevelFolder *g_folders; // in library order, g_hash_count of them
 
 // --- Capabilities ------------------------------------------------------------------------------------------
 
@@ -119,18 +122,61 @@ static int compare_hash(const void *a, const void *b) { return strcmp((const cha
 void api_set_library(const Library *lib)
 {
     char (*hashes)[41] = lib && lib->count ? malloc(sizeof(*hashes) * (size_t)lib->count) : NULL;
+    LevelFolder *folders = hashes ? malloc(sizeof(*folders) * (size_t)lib->count) : NULL;
     int n = 0;
-    if (hashes) {
-        for (int i = 0; i < lib->count; i++)
-            memcpy(hashes[n++], lib->maps[i].hash, 41);
+    if (hashes && folders) {
+        for (int i = 0; i < lib->count; i++) {
+            memcpy(hashes[n], lib->maps[i].hash, 41);
+            snprintf(folders[n].level_id, sizeof(folders[n].level_id), "%s", lib->maps[i].level_id);
+            snprintf(folders[n].folder, sizeof(folders[n].folder), "%s", lib->maps[i].folder);
+            n++;
+        }
         qsort(hashes, (size_t)n, sizeof(*hashes), compare_hash);
+    } else {
+        free(hashes);
+        free(folders);
+        hashes = NULL;
+        folders = NULL;
     }
     scePthreadMutexLock(&g_hash_lock);
     char (*old)[41] = g_hashes;
+    LevelFolder *old_folders = g_folders;
     g_hashes = hashes;
+    g_folders = folders;
     g_hash_count = n;
     scePthreadMutexUnlock(&g_hash_lock);
     free(old);
+    free(old_folders);
+}
+
+static int folder_for_level(const char *level_id, char *out, size_t cap)
+{
+    int found = 0;
+    scePthreadMutexLock(&g_hash_lock);
+    for (int i = 0; g_folders && i < g_hash_count && !found; i++)
+        if (strcmp(g_folders[i].level_id, level_id) == 0) {
+            snprintf(out, cap, "%s", g_folders[i].folder);
+            found = 1;
+        }
+    scePthreadMutexUnlock(&g_hash_lock);
+    return found ? 0 : -1;
+}
+
+int custommaps_delete_map(const char *level_id)
+{
+    char folder[256];
+    if (!level_id || folder_for_level(level_id, folder, sizeof(folder)) != 0) {
+        LOG("api: delete %s: not a custom level in the library", level_id ? level_id : "(null)");
+        return -1;
+    }
+    if (!folder[0] || strchr(folder, '/') || strcmp(folder, ".") == 0 || strcmp(folder, "..") == 0)
+        return -1;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", CM_LEVELS_DIR, folder);
+    int rc = fs_remove_tree(path);
+    LOG("api: %s: %s", folder, rc == 0 ? "deleted" : "couldn't delete the folder");
+    custommaps_request_reload(); // also after a failure: part of it may be gone
+    return rc == 0 ? 0 : -1;
 }
 
 int custommaps_has_hash(const char *hex)

@@ -271,7 +271,7 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
       game's own "DeleteIcon" sprite), enabled for custom levels only. It asks in the Solo flow's dialog ("Do you
       really want to delete …?" Cancel/Delete), deletes the map's folder and reloads the Custom Levels list. Checked
       on the console with a test copy of a map: Cancel, Delete (folder gone, list reloaded), greyed out for built-in
-      levels.
+      levels. Deleting is the export `custommaps_delete_map(level_id)` (Siggi: for other plugins too).
     - The buttons keep the Practice button's style (small text, underlined): fine (Siggi, 2026-12-17). Settings
       pages per mod, if wanted later.
 
