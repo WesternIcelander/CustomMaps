@@ -15,7 +15,7 @@ Background, decisions and reasoning so far: `HANDOFF.md`. This file replaces its
 | Versions | ✅ Known from FPFCMode (see Environment) |
 | Game dump, IL2CPP dump, build image, console access | ✅ Shared with FPFCMode, nothing to redo |
 | Recon | ✅ Step 1 done: `docs/ps4-custom-levels.md` (summary + hook set) and `docs/recon/` (details) |
-| Plugin code | ✅ Steps 2–7: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels. Step 8 is next |
+| Plugin code | ✅ Steps 2–8: skeleton, runtime checks, Custom Songs tab, metadata, covers, preview audio, playing levels, Lawless/Lightshow. Step 9 is next |
 
 ## Environment
 
@@ -155,13 +155,16 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
    and beatmaps, v4 color scheme) and Working for the Weekend on 90 Degree. Info.dat color schemes are mapped per
    difficulty (v2 `_colorSchemes` / v4 `colorSchemes` with HTML colors); I Know You Want Me plays in its purple and
    yellow scheme.
-8. **Lawless and Lightshow** (decision 9). Register both characteristics the way SongCore does on PC: new
-   `BeatmapCharacteristicSO`s (`ScriptableObject.CreateInstance`) with serialized names `Lawless` / `Lightshow`, icon,
-   name and description, sorting order after the built-in ones, no rotation, added to `BeatmapCharacteristicCollection`
-   in its constructor hook, so they exist before `PlayerData` loads (scores on them then survive a reload, risk 5).
-   Their names need localization entries (or a hook) so the UI doesn't show raw keys. Icons: the plugin's own art.
-   Done when the Lawless and Lightshow difficulties of the test maps show with icon and name, play, and keep their
-   scores after a restart. Until then, step 4 skips them with a log line.
+8. ✅ **Lawless and Lightshow** (decision 9). Done 2026-12-17. The `BeatmapCharacteristicCollection` constructor hook
+   adds two `BeatmapCharacteristicSO`s made with `ScriptableObject.CreateInstance` (serialized names `Lawless` /
+   `Lightshow`, sorting order 101 / 100 as in SongCore, no rotation, `HideFlags.DontUnloadUnusedAsset`) to its name
+   dictionary and list, before `PlayerData` and the levels load. Icons are SongCore's (MIT, `assets/songcore/`, embedded
+   by `tools/make-characteristic-icons.js`), loaded with `Texture2D` + `ImageConversion.LoadImage` + `Sprite.Create`.
+   Names and hints ("Lawless - Anything Goes", "Lightshow", as on PC) come from a hook on `LocalizationModel.TryGet`
+   that answers our `CUSTOMMAPS_*` keys: the game's string table is filled only after the characteristics exist. On the
+   console: Exosphere shows Standard, Lightshow and Lawless with their icons and hints; Lightshow plays lights only, Lawless
+   plays notes and walls; Accelerate now has its 2 Lawless difficulties. That scores on them survive a restart is checked
+   with step 9, which is where custom-level scores are saved at all.
 9. **Local scores.** H6. Finishing a custom level saves its score like a built-in level: it shows in the level detail after
    returning to the menu, and survives a game restart. Nothing for our ids lands in `ScoresToUpload.dat`. Scores on
    Lawless / Lightshow difficulties survive a reload (or are knowingly lost: see risk 5).

@@ -16,6 +16,7 @@
 
 #include "bridge/hook.h"
 #include "bridge/il2cpp_bridge.h"
+#include "characteristic_icons.h"
 #include "fsys.h"
 #include "library.h"
 #include "log.h"
@@ -119,10 +120,164 @@ static void *g_environments;    // EnvironmentsListModel
 static void *g_sprite_loader;   // SpriteAsyncLoader (cover images)
 static void *g_audio_loader;    // AudioClipAsyncLoader (preview audio), from BeatmapLevelsModel's level loader
 
+// --- Lawless and Lightshow (decision 9): characteristics PC's SongCore registers, which the game doesn't have --------
+
+typedef struct {
+    const char *serialized_name, *name, *description, *name_key, *description_key;
+    const unsigned char *icon_png;
+    size_t icon_len;
+    int sorting_order;
+    void *so; // the BeatmapCharacteristicSO, made once
+} ExtraCharacteristic;
+
+static ExtraCharacteristic g_extra[] = {
+    {"Lawless", "Lawless", "Lawless - Anything Goes", "CUSTOMMAPS_LAWLESS", "CUSTOMMAPS_LAWLESS_HINT",
+     k_lawless_icon_png, sizeof(k_lawless_icon_png), 101, NULL},
+    {"Lightshow", "Lightshow", "Lightshow", "CUSTOMMAPS_LIGHTSHOW", "CUSTOMMAPS_LIGHTSHOW_HINT",
+     k_lightshow_icon_png, sizeof(k_lightshow_icon_png), 100, NULL},
+};
+#define N_EXTRA ((int)(sizeof(g_extra) / sizeof(g_extra[0])))
+
+#define HIDE_DONT_UNLOAD_UNUSED_ASSET 32 // HideFlags: Resources.UnloadUnusedAssets must not destroy what only C holds
+
+// Methods with several overloads of the same arity are looked up by RVA (CUSA12878 2.04).
+#define RVA_SCRIPTABLE_OBJECT_CREATE_INSTANCE 0x02E66570u // ScriptableObject.CreateInstance(Type)
+#define RVA_TEXTURE2D_CTOR                    0x02E3DD20u // Texture2D(int, int)
+#define RVA_SPRITE_CREATE                     0x02E7E020u // Sprite.Create(Texture2D, Rect, Vector2)
+#define RVA_OBJECT_SET_HIDE_FLAGS             0x02E6B2B0u // Object.hideFlags set
+
+static void dont_unload(void *unity_object)
+{
+    static const MethodInfo *set_hide_flags;
+    if (!set_hide_flags)
+        set_hide_flags = bridge_find_method_rva(NULL, "UnityEngine", "Object", RVA_OBJECT_SET_HIDE_FLAGS);
+    int32_t flags = HIDE_DONT_UNLOAD_UNUSED_ASSET;
+    void *args[1] = {&flags};
+    if (unity_object)
+        call("Object.hideFlags", set_hide_flags, unity_object, args);
+}
+
+// A Sprite from PNG bytes: Texture2D + ImageConversion.LoadImage + Sprite.Create, as PC mods do.
+static void *sprite_from_png(const unsigned char *png, size_t len)
+{
+    Il2CppClass *tex_k = bridge_find_class(NULL, "UnityEngine", "Texture2D");
+    void *tex = tex_k ? il2cpp.object_new(tex_k) : NULL;
+    int32_t w = 2, h = 2;
+    void *ctor_args[2] = {&w, &h};
+    if (!tex || (call("Texture2D..ctor", bridge_find_method_rva(NULL, "UnityEngine", "Texture2D", RVA_TEXTURE2D_CTOR),
+                      tex, ctor_args), g_err[0]))
+        return NULL;
+    uint32_t root = il2cpp.gchandle_new(tex, false);
+    Il2CppArray *bytes = il2cpp.array_new(bridge_find_class(NULL, "System", "Byte"), (uintptr_t)len);
+    memcpy(bridge_array_data(bytes), png, len);
+    void *load_args[2] = {tex, bytes};
+    Il2CppObject *ok = call("ImageConversion.LoadImage",
+                            bridge_find_method(NULL, "UnityEngine", "ImageConversion", "LoadImage", 2), NULL, load_args);
+    void *sprite = NULL;
+    if (ok && *(uint8_t *)il2cpp.object_unbox(ok)) {
+        int32_t tw = 0, th = 0;
+        Il2CppObject *bw = call("Texture.width", bridge_find_method(NULL, "UnityEngine", "Texture", "get_width", 0), tex, NULL);
+        Il2CppObject *bh = call("Texture.height", bridge_find_method(NULL, "UnityEngine", "Texture", "get_height", 0), tex, NULL);
+        if (bw && bh) {
+            tw = *(int32_t *)il2cpp.object_unbox(bw);
+            th = *(int32_t *)il2cpp.object_unbox(bh);
+        }
+        struct { float x, y, w, h; } rect = {0, 0, (float)tw, (float)th};
+        struct { float x, y; } pivot = {0.5f, 0.5f};
+        void *sprite_args[3] = {tex, &rect, &pivot};
+        sprite = call("Sprite.Create", bridge_find_method_rva(NULL, "UnityEngine", "Sprite", RVA_SPRITE_CREATE), NULL,
+                      sprite_args);
+        dont_unload(tex);
+        dont_unload(sprite);
+    }
+    il2cpp.gchandle_free(root);
+    return sprite;
+}
+
+// The names and hints of our characteristics: LocalizationModel.TryGet (behind Localization.Get and GetOrKey) answers
+// our keys itself. The game's string table (LocalizationImporter.languageStrings) is filled after the characteristics
+// are made, so it can't simply be added to there.
+typedef bool (*try_get_fn)(void *self, Il2CppString *key, int32_t language, Il2CppString **value, const MethodInfo *mi);
+static try_get_fn orig_localization_try_get;
+
+static const char *extra_text(Il2CppString *key)
+{
+    static const char prefix[] = "CUSTOMMAPS_";
+    if (!key || il2cpp.string_length(key) < (int)sizeof(prefix) - 1 || il2cpp.string_chars(key)[0] != 'C')
+        return NULL;
+    char k[64];
+    utf8(key, k, sizeof(k));
+    for (int i = 0; i < N_EXTRA; i++) {
+        if (strcmp(k, g_extra[i].name_key) == 0)
+            return g_extra[i].name;
+        if (strcmp(k, g_extra[i].description_key) == 0)
+            return g_extra[i].description;
+    }
+    return NULL;
+}
+
+static bool hook_localization_try_get(void *self, Il2CppString *key, int32_t language, Il2CppString **value,
+                                      const MethodInfo *mi)
+{
+    const char *text = extra_text(key);
+    if (!text)
+        return orig_localization_try_get(self, key, language, value, mi);
+    if (value)
+        *value = str(text);
+    return true;
+}
+
+static void *make_characteristic(ExtraCharacteristic *e)
+{
+    Il2CppClass *k = bridge_find_class(NULL, "", "BeatmapCharacteristicSO");
+    void *args[1] = {k ? il2cpp.type_get_object(il2cpp.class_get_type(k)) : NULL};
+    void *so = args[0] ? call("ScriptableObject.CreateInstance",
+                              bridge_find_method_rva(NULL, "UnityEngine", "ScriptableObject",
+                                                     RVA_SCRIPTABLE_OBJECT_CREATE_INSTANCE), NULL, args)
+                       : NULL;
+    if (!so)
+        return NULL;
+    il2cpp.gchandle_new(so, false); // for good: the game keeps it in its collections
+    dont_unload(so);
+    set_ref(so, 0x18, sprite_from_png(e->icon_png, e->icon_len)); // _icon
+    set_ref(so, 0x20, str(e->description_key));                    // _descriptionLocalizationKey
+    set_ref(so, 0x28, str(e->name_key));                           // _characteristicNameLocalizationKey
+    set_ref(so, 0x30, str(e->serialized_name));                    // _serializedName
+    set_ref(so, 0x38, str(e->serialized_name));                    // _compoundIdPartName
+    AT(so, 0x40, int32_t) = e->sorting_order;                     // _sortingOrder
+    AT(so, 0x44, uint8_t) = 0;                                     // _containsRotationEvents
+    AT(so, 0x45, uint8_t) = 0;                                     // _requires360Movement
+    AT(so, 0x48, int32_t) = 2;                                     // _numberOfColors
+    LOG("levels: characteristic %s made (icon %s)", e->serialized_name, AT(so, 0x18, void *) ? "ok" : "missing");
+    return so;
+}
+
+// After the collection is built from BeatmapCharacteristicCollectionSO: add ours to its name dictionary (+0x10) and
+// its list (+0x18, a List<BeatmapCharacteristicSO>), so GetBeatmapCharacteristicBySerializedName finds them when
+// PlayerData and the levels are loaded.
+static void add_extra_characteristics(void *collection)
+{
+    void *dict = AT(collection, 0x10, void *), *list = AT(collection, 0x18, void *);
+    if (!dict || !list)
+        return;
+    for (int i = 0; i < N_EXTRA; i++) {
+        ExtraCharacteristic *e = &g_extra[i];
+        if (!e->so)
+            e->so = make_characteristic(e);
+        if (!e->so)
+            continue;
+        void *args[2] = {str(e->serialized_name), e->so};
+        Il2CppObject *added = call("characteristics TryAdd", method_of(bridge_object_class(dict), "TryAdd", 2), dict, args);
+        if (added && *(uint8_t *)il2cpp.object_unbox(added))
+            call("characteristics List.Add", method_of(bridge_object_class(list), "Add", 1), list, &args[1]);
+    }
+}
+
 static method2_fn orig_characteristics_ctor;
 static void hook_characteristics_ctor(void *self, void *collection_so, void *app_static, const MethodInfo *mi)
 {
     orig_characteristics_ctor(self, collection_so, app_static, mi);
+    add_extra_characteristics(self);
     g_characteristics = self;
 }
 
@@ -965,6 +1120,8 @@ int levels_install_hooks(void)
                           (void **)&orig_load_all_packs);
     failed += hook_method("", "LevelFilteringNavigationController", "SetupBeatmapLevelPacks", 0,
                           (void *)hook_setup_packs, (void **)&orig_setup_packs);
+    failed += hook_method("BGLib.Polyglot", "LocalizationModel", "TryGet", 3, (void *)hook_localization_try_get,
+                          (void **)&orig_localization_try_get);
     failed += hook_method("", "BeatmapLevelLoader", "LoadBeatmapLevelDataAsync", 3, (void *)hook_load_level_data,
                           (void **)&orig_load_level_data);
     failed += hook_method("", "BeatmapLevelLoader", "CheckBeatmapLevelDataExistsAsync", 3, (void *)hook_check_level_data,
