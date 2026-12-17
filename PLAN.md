@@ -284,7 +284,8 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
     - **Memory:** the plugin shares the game's small libc heap. With playlists, a rescan (two libraries at once) ran
       out of it and dropped ~130 maps. Now: JSON parsing counts the values it needs instead of reserving 24 bytes per
       byte of text; a rescan borrows the Info.dat texts of unchanged maps from the library in use (moved over on the
-      main thread) and skips the images of unchanged playlists; decoded images are freed once the cover exists; a scan
+      main thread) and skips the images of unchanged playlists; decoded images are freed once the cover exists; covers are scaled down to 256x256 at most, without
+      mipmaps or a CPU copy (full size, 29 covers took ~64 MB and the game closed by itself); a scan
       that runs short of memory is discarded and doesn't overwrite the hash cache.
 
 14. **Environments the PS4 lacks** (Siggi, 2026-12-17: a step) → **its own project since 2026-12-17:**

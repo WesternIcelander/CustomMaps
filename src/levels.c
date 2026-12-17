@@ -1235,7 +1235,17 @@ static void *build_pack(void *levels_model, Library *lib)
 
 #define PLAYLIST_PACK_PREFIX "custom_levelpack_Playlist_" // + the file's path under CM_PLAYLISTS_DIR
 
-#define RVA_LOAD_IMAGE         0x02EA1380 // ImageConversion.LoadImage(Texture2D, byte[])
+#define RVA_LOAD_IMAGE         0x02EA1310 // ImageConversion.LoadImage(Texture2D, byte[], bool markNonReadable)
+#define RVA_TEXTURE2D_CTOR4    0x02E3DC80 // Texture2D(int, int, TextureFormat, bool mipChain)
+#define RVA_TEXTURE2D_APPLY2   0x02E3EA10 // Texture2D.Apply(bool updateMipmaps, bool makeNoLongerReadable)
+#define RVA_READ_PIXELS4       0x02E3EF70 // Texture2D.ReadPixels(Rect, int, int, bool recalculateMipMaps)
+#define RVA_RT_GET_TEMPORARY   0x02E47B90 // RenderTexture.GetTemporary(int, int, int)
+#define RVA_RT_RELEASE_TEMP    0x02E45050 // RenderTexture.ReleaseTemporary(RenderTexture)
+#define RVA_RT_GET_ACTIVE      0x02E44770
+#define RVA_RT_SET_ACTIVE      0x02E447C0
+#define RVA_GRAPHICS_BLIT      0x02E0C110 // Graphics.Blit(Texture, RenderTexture)
+#define COVER_MAX              256        // covers are scaled down to this: a 1024x1024 PNG would take 11 MB
+#define TEXTURE_FORMAT_RGBA32  4
 #define RVA_OBJECT_DESTROY     0x02E6AE20
 
 static Il2CppArray *g_playlist_packs; // BeatmapLevelPack[], rooted by g_playlist_root
@@ -1254,6 +1264,8 @@ static int g_cover_count;
 static struct {
     int tried, ok;
     const MethodInfo *texture_ctor, *load_image, *sprite_create, *destroy, *get_width, *get_height, *level_by_id;
+    const MethodInfo *texture_ctor4, *apply2, *read_pixels, *get_temporary, *release_temporary, *get_active,
+        *set_active, *blit;
     Il2CppClass *texture, *byte;
 } P;
 
@@ -1265,6 +1277,14 @@ static int resolve_playlists(void)
     P.texture = bridge_find_class(NULL, "UnityEngine", "Texture2D");
     P.byte = bridge_find_class(NULL, "System", "Byte");
     P.texture_ctor = bridge_find_method_rva(NULL, "UnityEngine", "Texture2D", RVA_TEXTURE2D_CTOR);
+    P.texture_ctor4 = bridge_find_method_rva(NULL, "UnityEngine", "Texture2D", RVA_TEXTURE2D_CTOR4);
+    P.apply2 = bridge_find_method_rva(NULL, "UnityEngine", "Texture2D", RVA_TEXTURE2D_APPLY2);
+    P.read_pixels = bridge_find_method_rva(NULL, "UnityEngine", "Texture2D", RVA_READ_PIXELS4);
+    P.get_temporary = bridge_find_method_rva(NULL, "UnityEngine", "RenderTexture", RVA_RT_GET_TEMPORARY);
+    P.release_temporary = bridge_find_method_rva(NULL, "UnityEngine", "RenderTexture", RVA_RT_RELEASE_TEMP);
+    P.get_active = bridge_find_method_rva(NULL, "UnityEngine", "RenderTexture", RVA_RT_GET_ACTIVE);
+    P.set_active = bridge_find_method_rva(NULL, "UnityEngine", "RenderTexture", RVA_RT_SET_ACTIVE);
+    P.blit = bridge_find_method_rva(NULL, "UnityEngine", "Graphics", RVA_GRAPHICS_BLIT);
     P.load_image = bridge_find_method_rva(NULL, "UnityEngine", "ImageConversion", RVA_LOAD_IMAGE);
     P.sprite_create = bridge_find_method_rva(NULL, "UnityEngine", "Sprite", RVA_SPRITE_CREATE);
     P.destroy = bridge_find_method_rva(NULL, "UnityEngine", "Object", RVA_OBJECT_DESTROY);
@@ -1272,7 +1292,8 @@ static int resolve_playlists(void)
     P.get_height = bridge_find_method(NULL, "UnityEngine", "Texture", "get_height", 0);
     P.level_by_id = bridge_find_method(NULL, "", "BeatmapLevelsRepository", "GetBeatmapLevelById", 1);
     P.ok = P.texture && P.byte && P.texture_ctor && P.load_image && P.sprite_create && P.destroy && P.get_width &&
-           P.get_height && P.level_by_id;
+           P.get_height && P.level_by_id && P.texture_ctor4 && P.apply2 && P.read_pixels && P.get_temporary &&
+           P.release_temporary && P.get_active && P.set_active && P.blit;
     LOG("levels: playlist methods %s", P.ok ? "found" : "missing: playlists without covers or built-in levels");
     return P.ok;
 }
@@ -1290,33 +1311,103 @@ static void destroy_handle(uint32_t *handle)
     *handle = 0;
 }
 
+static int texture_size(void *texture, int *w, int *h)
+{
+    Il2CppObject *bw = call("Texture.get_width", P.get_width, texture, NULL);
+    Il2CppObject *bh = call("Texture.get_height", P.get_height, texture, NULL);
+    *w = bw ? *(int32_t *)il2cpp.object_unbox(bw) : 0;
+    *h = bh ? *(int32_t *)il2cpp.object_unbox(bh) : 0;
+    return *w > 0 && *h > 0;
+}
+
+// A texture without mipmaps (and so without their memory).
+static void *new_texture(int w, int h)
+{
+    void *texture = il2cpp.object_new(P.texture);
+    int32_t width = w, height = h, format = TEXTURE_FORMAT_RGBA32;
+    uint8_t mip_chain = 0;
+    void *args[4] = {&width, &height, &format, &mip_chain};
+    call("Texture2D..ctor", P.texture_ctor4, texture, args);
+    return g_err[0] ? NULL : texture;
+}
+
+// Scales texture down to fit COVER_MAX on the GPU (Blit into a temporary RenderTexture, read back into a small
+// texture). Returns the small texture, not readable from the CPU, or NULL.
+static void *scale_down(void *texture, int w, int h)
+{
+    int big = w > h ? w : h;
+    int32_t sw = w * COVER_MAX / big, sh = h * COVER_MAX / big, depth = 0;
+    if (sw < 1) sw = 1;
+    if (sh < 1) sh = 1;
+    void *small = new_texture(sw, sh);
+    if (!small)
+        return NULL;
+    uint32_t small_root = il2cpp.gchandle_new(small, false);
+    void *temp_args[3] = {&sw, &sh, &depth};
+    void *rt = call("RenderTexture.GetTemporary", P.get_temporary, NULL, temp_args);
+    if (!rt) {
+        destroy_handle(&small_root);
+        return NULL;
+    }
+    void *blit_args[2] = {texture, rt};
+    call("Graphics.Blit", P.blit, NULL, blit_args);
+    void *previous = call("RenderTexture.get_active", P.get_active, NULL, NULL);
+    void *active_args[1] = {rt};
+    call("RenderTexture.set_active", P.set_active, NULL, active_args);
+    struct { float x, y, w, h; } rect = {0, 0, (float)sw, (float)sh};
+    int32_t zero = 0;
+    uint8_t no = 0, yes = 1;
+    void *read_args[4] = {&rect, &zero, &zero, &no};
+    call("Texture2D.ReadPixels", P.read_pixels, small, read_args);
+    void *apply_args[2] = {&no, &yes}; // no mipmaps; drop the CPU copy
+    call("Texture2D.Apply", P.apply2, small, apply_args);
+    active_args[0] = previous;
+    call("RenderTexture.set_active", P.set_active, NULL, active_args);
+    void *release_args[1] = {rt};
+    call("RenderTexture.ReleaseTemporary", P.release_temporary, NULL, release_args);
+    il2cpp.gchandle_free(small_root);
+    return small;
+}
+
 static void *make_cover(const Playlist *p)
 {
     if (!p->image || !P.ok)
         return NULL;
-    void *texture = il2cpp.object_new(P.texture);
-    int32_t two = 2;
-    void *ctor_args[2] = {&two, &two};
-    call("Texture2D..ctor", P.texture_ctor, texture, ctor_args);
-    if (g_err[0])
+    void *texture = new_texture(2, 2);
+    if (!texture)
         return NULL;
     uint32_t texture_root = il2cpp.gchandle_new(texture, false);
     Il2CppArray *bytes = il2cpp.array_new(P.byte, (uintptr_t)p->image_len);
     memcpy(bridge_array_data(bytes), p->image, p->image_len);
-    void *load_args[2] = {texture, bytes};
+    int w = 0, h = 0;
+    // Small images are kept as they are, made non-readable at once; big ones stay readable until scaled down.
+    uint8_t small_file = p->image_len < 64 * 1024;
+    void *load_args[3] = {texture, bytes, &small_file};
     Il2CppObject *ok = call("ImageConversion.LoadImage", P.load_image, NULL, load_args);
-    void *sprite = NULL;
-    if (ok && *(uint8_t *)il2cpp.object_unbox(ok)) {
-        Il2CppObject *w = call("Texture.get_width", P.get_width, texture, NULL);
-        Il2CppObject *h = call("Texture.get_height", P.get_height, texture, NULL);
-        struct { float x, y, w, h; } rect = {0, 0, w ? (float)*(int32_t *)il2cpp.object_unbox(w) : 0,
-                                             h ? (float)*(int32_t *)il2cpp.object_unbox(h) : 0};
-        struct { float x, y; } pivot = {0.5f, 0.5f};
-        void *create_args[3] = {texture, &rect, &pivot};
-        sprite = rect.w > 0 && rect.h > 0 ? call("Sprite.Create", P.sprite_create, NULL, create_args) : NULL;
-    } else {
+    if (!ok || !*(uint8_t *)il2cpp.object_unbox(ok) || !texture_size(texture, &w, &h)) {
         LOG("levels: playlist %s: its image can't be decoded", p->path);
+        destroy_handle(&texture_root);
+        return NULL;
     }
+    if (w > COVER_MAX || h > COVER_MAX) {
+        void *small = scale_down(texture, w, h);
+        destroy_handle(&texture_root); // the full-size texture
+        if (!small) {
+            LOG("levels: playlist %s: its %dx%d image can't be scaled down", p->path, w, h);
+            return NULL;
+        }
+        texture = small;
+        texture_root = il2cpp.gchandle_new(texture, false);
+        texture_size(texture, &w, &h);
+    } else if (!small_file) {
+        uint8_t no = 0, yes = 1;
+        void *apply_args[2] = {&no, &yes};
+        call("Texture2D.Apply", P.apply2, texture, apply_args);
+    }
+    struct { float x, y, w, h; } rect = {0, 0, (float)w, (float)h};
+    struct { float x, y; } pivot = {0.5f, 0.5f};
+    void *create_args[3] = {texture, &rect, &pivot};
+    void *sprite = call("Sprite.Create", P.sprite_create, NULL, create_args);
     if (!sprite) {
         destroy_handle(&texture_root);
         return NULL;
