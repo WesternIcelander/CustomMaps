@@ -220,8 +220,28 @@ static int write_copy(Job *j, void *request)
     return ok;
 }
 
+// Removes copies of other sizes: the files directly in CM_COVER_ROOT_DIR (the 512 px copies of 500357f) and folders
+// other than this size's.
+static void remove_old(const char *name, int is_dir, void *ctx)
+{
+    (void)ctx;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", CM_COVER_ROOT_DIR, name);
+    if (!is_dir)
+        fs_remove(path);
+    else if (strcmp(path, CM_COVER_CACHE_DIR) != 0)
+        fs_remove_tree(path);
+}
+
 void covers_tick(void)
 {
+    static int cleaned;
+    if (!cleaned) {
+        cleaned = 1;
+        int n = fs_list_entries(CM_COVER_ROOT_DIR, remove_old, NULL);
+        if (n > 1)
+            LOG("covers: removed old copies (other sizes) from %s", CM_COVER_ROOT_DIR);
+    }
     if (g_next >= g_job_count || gameplay_level_running() || !resolve())
         return;
     Job *j = &g_jobs[g_next];

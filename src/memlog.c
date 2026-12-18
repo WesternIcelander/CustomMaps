@@ -8,7 +8,7 @@
 #include "bridge/il2cpp_bridge.h"
 #include "log.h"
 
-#define MEMLOG_PERIOD_S 60
+#define MEMLOG_PERIOD_S 20
 
 #define RVA_PROFILER_MONO_USED       0x02E7F000 // Profiler.GetMonoUsedSizeLong()
 #define RVA_PROFILER_TOTAL_ALLOCATED 0x02E7F050 // Profiler.GetTotalAllocatedMemoryLong()
@@ -23,6 +23,9 @@ static struct {
 
 static const char *const NAMES[3] = {"Texture2D", "Sprite", "AudioClip"};
 static uint64_t g_next_us;
+static uint64_t g_last_frame_us, g_longest_frame_us; // longest gap between two frames since the last line
+static int g_hitches;                                // frames over HITCH_MS since the last line
+#define HITCH_MS 50
 
 static int resolve(void)
 {
@@ -56,6 +59,13 @@ static long long mb_of(const MethodInfo *m)
 void memlog_tick(void)
 {
     uint64_t t = sceKernelGetProcessTime();
+    if (g_last_frame_us) {
+        uint64_t gap = t - g_last_frame_us;
+        if (gap > g_longest_frame_us)
+            g_longest_frame_us = gap;
+        g_hitches += gap > HITCH_MS * 1000ull;
+    }
+    g_last_frame_us = t;
     if (t < g_next_us)
         return;
     g_next_us = t + MEMLOG_PERIOD_S * 1000000ull;
@@ -68,6 +78,11 @@ void memlog_tick(void)
         Il2CppArray *all = (Il2CppArray *)bridge_invoke(M.find_all, NULL, args, err, sizeof(err));
         counts[i] = all && !err[0] ? (int)il2cpp.array_length(all) : -1;
     }
-    LOG("memlog: Unity allocated %lld MB, reserved %lld MB, managed %lld MB; %d Texture2D, %d Sprite, %d AudioClip",
-        mb_of(M.allocated), mb_of(M.reserved), mb_of(M.mono_used), counts[0], counts[1], counts[2]);
+    LOG("memlog: Unity allocated %lld MB, reserved %lld MB, managed %lld MB; %d Texture2D, %d Sprite, %d AudioClip; "
+        "longest frame %u ms, %d over %d ms",
+        mb_of(M.allocated), mb_of(M.reserved), mb_of(M.mono_used), counts[0], counts[1], counts[2],
+        (unsigned)(g_longest_frame_us / 1000), g_hitches, HITCH_MS);
+    g_longest_frame_us = 0;
+    g_hitches = 0;
+    g_last_frame_us = sceKernelGetProcessTime(); // the counting above took time too
 }
