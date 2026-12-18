@@ -287,6 +287,12 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
       main thread) and skips the images of unchanged playlists; decoded images are freed once the cover exists; covers are scaled down to 256x256 at most, without
       mipmaps or a CPU copy (full size, 29 covers took ~64 MB and the game closed by itself); a scan
       that runs short of memory is discarded and doesn't overwrite the hash cache.
+    - ✅ **Big map covers** (`src/covers.c`, 2026-12-18). Covers on PC go up to 4096x4096 (674 of Siggi's 1395 over
+      512 px); decoded at full size (64 MB each) they closed the game in the menu (Chroma's and BeatSaverDownloader's
+      crashes; a pack of the 23 biggest closed it within seconds). Now the game gets a 512 px JPEG copy from
+      `/data/beatsaber/custommaps/covers/`, made once, in the menu, one at a time (decoded off the main thread, scaled
+      on the GPU); the default cover shows until it exists. All 674 made in 71 s; the same pack now browses fine. A
+      memory log (`src/memlog.c`) writes Unity's memory and live texture/sprite/clip counts every 60 s.
 
 14. **Environments the PS4 lacks** (Siggi, 2026-12-17: a step) → **its own project since 2026-12-17:**
     `../EnvironmentPorter` (WesternIcelander/PS4-EnvironmentPorter): a PC tool that converts the environments from a PC

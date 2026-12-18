@@ -19,6 +19,7 @@
 #include "bridge/hook.h"
 #include "bridge/il2cpp_bridge.h"
 #include "custommaps.h"
+#include "gameplay.h"
 #include "levels.h"
 #include "library.h"
 #include "log.h"
@@ -442,6 +443,7 @@ static refresh_fn orig_refresh;
 static void hook_refresh(void *self, const MethodInfo *mi)
 {
     orig_refresh(self, mi);
+    gameplay_note_menu(); // the level detail view only shows in the menu
     if (!resolve())
         return;
     void *practice = AT(self, DETAIL_PRACTICE_BUTTON, void *);

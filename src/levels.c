@@ -8,6 +8,7 @@
 
 #include "levels.h"
 #include "memlog.h"
+#include "covers.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -893,12 +894,22 @@ static void *build_level(const LibraryMap *map)
         LOG("levels: %s: cover '%s' %s, using the default cover", map->folder, cover_name, why);
         snprintf(cover, sizeof(cover), "%s", CM_DEFAULT_COVER);
     }
+    // Big covers: the game gets a scaled copy (covers.h); until it's made, the default cover.
+    char chosen[1024], original[1024];
+    int copy_pending = 0;
+    if (strcmp(cover, CM_DEFAULT_COVER) != 0) {
+        copy_pending = covers_choose(cover, map->hash, chosen, sizeof(chosen));
+        snprintf(original, sizeof(original), "%s", cover);
+        snprintf(cover, sizeof(cover), "%s", copy_pending ? CM_DEFAULT_COVER : chosen);
+    }
     utf8(p.preview_file, preview, sizeof(preview));
     snprintf(path, sizeof(path), "%s/%s/%s", CM_LEVELS_DIR, map->folder, preview);
     void *preview_args[5] = {g_sprite_loader, g_audio_loader, str("file://"), uri_path(cover), uri_path(path)};
     void *preview_data = keep(new_object(R.preview, 5, preview_args));
     if (!preview_data)
         return NULL;
+    if (copy_pending)
+        covers_queue(preview_data, original, chosen);
 
     int32_t version = -1, content_rating = 1; // PlayerSensitivityFlag.Safe
     uint8_t has_precalculated_data = 0;       // as PC: the detail view works out duration and counts
@@ -1332,12 +1343,12 @@ static void *new_texture(int w, int h)
     return g_err[0] ? NULL : texture;
 }
 
-// Scales texture down to fit COVER_MAX on the GPU (Blit into a temporary RenderTexture, read back into a small
-// texture). Returns the small texture, not readable from the CPU, or NULL.
-static void *scale_down(void *texture, int w, int h)
+// Scales texture down to fit max on the GPU (Blit into a temporary RenderTexture, read back into a small texture).
+// Returns the small texture (readable from the CPU only if readable), or NULL.
+static void *scale_down_to(void *texture, int w, int h, int max, int readable)
 {
     int big = w > h ? w : h;
-    int32_t sw = w * COVER_MAX / big, sh = h * COVER_MAX / big, depth = 0;
+    int32_t sw = w * max / big, sh = h * max / big, depth = 0;
     if (sw < 1) sw = 1;
     if (sh < 1) sh = 1;
     void *small = new_texture(sw, sh);
@@ -1360,7 +1371,7 @@ static void *scale_down(void *texture, int w, int h)
     uint8_t no = 0, yes = 1;
     void *read_args[4] = {&rect, &zero, &zero, &no};
     call("Texture2D.ReadPixels", P.read_pixels, small, read_args);
-    void *apply_args[2] = {&no, &yes}; // no mipmaps; drop the CPU copy
+    void *apply_args[2] = {&no, readable ? &no : &yes}; // no mipmaps; drop the CPU copy unless wanted
     call("Texture2D.Apply", P.apply2, small, apply_args);
     active_args[0] = previous;
     call("RenderTexture.set_active", P.set_active, NULL, active_args);
@@ -1391,7 +1402,7 @@ static void *make_cover(const Playlist *p)
         return NULL;
     }
     if (w > COVER_MAX || h > COVER_MAX) {
-        void *small = scale_down(texture, w, h);
+        void *small = scale_down_to(texture, w, h, COVER_MAX, 0);
         destroy_handle(&texture_root); // the full-size texture
         if (!small) {
             LOG("levels: playlist %s: its %dx%d image can't be scaled down", p->path, w, h);
@@ -1454,6 +1465,34 @@ static void drop_unused_covers(void)
         }
     }
     g_cover_count = k;
+}
+
+void *levels_scale_texture(void *texture, int max, int readable)
+{
+    int w = 0, h = 0;
+    if (!texture || !resolve_playlists() || !texture_size(texture, &w, &h))
+        return NULL;
+    return scale_down_to(texture, w, h, max, readable);
+}
+
+void levels_destroy_object(void *obj)
+{
+    if (obj && P.destroy) {
+        void *args[1] = {obj};
+        call("Object.Destroy", P.destroy, NULL, args);
+    }
+}
+
+int levels_set_cover(void *preview_data, const char *path)
+{
+    // The path as the constructor stores it (rootPath "file://" joined with the escaped path): from a throwaway object.
+    void *args[5] = {g_sprite_loader, g_audio_loader, str("file://"), uri_path(path), uri_path(path)};
+    void *probe = new_object(R.preview, 5, args);
+    Il2CppString *joined = probe ? AT(probe, 0x20, Il2CppString *) : NULL; // _coverSpritePath
+    if (!joined || !preview_data)
+        return -1;
+    set_ref(preview_data, 0x20, joined);
+    return 0;
 }
 
 typedef struct { const char *id; int level; } IdIndex;
@@ -1845,6 +1884,7 @@ static void hook_tick(void *self, const MethodInfo *mi)
 {
     orig_tick(self, mi);
     memlog_tick();
+    covers_tick();
     if (!g_pack)
         return; // nothing to reload into before the first pack
     if (__atomic_exchange_n(&g_api_reload, 0, __ATOMIC_ACQ_REL))

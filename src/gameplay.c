@@ -30,6 +30,20 @@ typedef void *(*merge_fn)(void *beatmap_data, const MethodInfo *mi);
 static transform_helper_fn orig_transform_helper;
 static merge_fn orig_merge;
 static int g_custom_level; // set while CreateTransformedBeatmapData runs for a custom level (main thread)
+static int g_level_running; // from a level's start until the game returns to the menu (main thread)
+
+typedef void (*scene_finish_fn)(void *self, void *setup_data, void *results, const MethodInfo *mi);
+static scene_finish_fn orig_scene_finish;
+
+int gameplay_level_running(void) { return g_level_running; }
+void gameplay_note_menu(void) { g_level_running = 0; }
+
+// MenuTransitionsHelper.HandleMainGameSceneDidFinish: a Solo/Party level ended (finished, failed or left).
+static void hook_scene_finish(void *self, void *setup_data, void *results, const MethodInfo *mi)
+{
+    g_level_running = 0;
+    orig_scene_finish(self, setup_data, results, mi);
+}
 
 static int is_custom_level(void *level)
 {
@@ -44,6 +58,7 @@ static void *hook_transform_helper(void *beatmap_data, void *level, void *modifi
 {
     int was = g_custom_level;
     g_custom_level = is_custom_level(level);
+    g_level_running = 1;
     void *result = orig_transform_helper(beatmap_data, level, modifiers, left_handed, filter_preset,
                                          intensity_options, settings, mi);
     g_custom_level = was;
@@ -72,5 +87,7 @@ int gameplay_install_hooks(void)
     return hook("BeatmapDataTransformHelper", "CreateTransformedBeatmapData", 7, (void *)hook_transform_helper,
                 (void **)&orig_transform_helper) +
            hook("BeatmapDataObstaclesMergingTransform", "CreateTransformedData", 1, (void *)hook_merge,
-                (void **)&orig_merge);
+                (void **)&orig_merge) +
+           hook("MenuTransitionsHelper", "HandleMainGameSceneDidFinish", 2, (void *)hook_scene_finish,
+                (void **)&orig_scene_finish);
 }

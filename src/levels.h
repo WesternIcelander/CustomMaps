@@ -13,3 +13,9 @@ int levels_install_hooks(void);
 int levels_map_folder(Il2CppString *level_id, char *out, size_t cap);
 // Asks for a rescan (step 11). Main thread.
 void levels_request_reload(const char *why);
+
+// For covers.c (main thread): scales a texture down to fit max x max on the GPU (no mipmaps; readable from the CPU if
+// readable), or NULL; destroys a Unity object; points a level's FileSystemPreviewMediaData at another cover file.
+void *levels_scale_texture(void *texture, int max, int readable);
+void levels_destroy_object(void *obj);
+int levels_set_cover(void *preview_data, const char *path);
