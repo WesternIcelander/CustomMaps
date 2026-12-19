@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "bridge/il2cpp_bridge.h"
 #include "fsys.h"
@@ -28,7 +29,7 @@
 typedef struct {
     uint32_t preview; // gchandle of the level's FileSystemPreviewMediaData
     char path[600];   // the cover
-    char copy[256];   // the scaled copy to make
+    char copy[620];   // the scaled copy to make
 } Job;
 
 static Job *g_jobs;
@@ -120,19 +121,30 @@ static int image_size(const char *path, int *w, int *h)
     return ok;
 }
 
-int covers_choose(const char *path, const char *hash, char *out, size_t cap)
+// The copy exists, isn't empty and is at least as new as the cover (a map updated in place gets a new copy).
+static int copy_is_fresh(const char *path, const char *copy)
+{
+    long size = 0;
+    long long cover_mtime = 0, copy_mtime = 0;
+    fs_stat(path, &size, &cover_mtime);
+    return fs_stat(copy, &size, &copy_mtime) == 0 && size > 0 && copy_mtime >= cover_mtime;
+}
+
+int covers_choose(const char *path, char *out, size_t cap)
 {
     int w, h;
     snprintf(out, cap, "%s", path);
+    const char *slash = strrchr(path, '/');
+    const char *name = slash ? slash + 1 : path;
+    if (strcasecmp(name, COVER_COPY_NAME) == 0) // the copy would overwrite it: shown as it is
+        return 0;
     if (image_size(path, &w, &h) && w <= COVER_CACHE_MAX && h <= COVER_CACHE_MAX)
         return 0;
     // Too big, or a size the header doesn't tell (then a copy is made too, to be safe).
-    long size = 0;
-    long long mtime = 0;
-    fs_stat(path, &size, &mtime);
-    snprintf(out, cap, "%s/%s_%lx_%llx.jpg", CM_COVER_CACHE_DIR, hash, (unsigned long)size,
-             (unsigned long long)(mtime / 1000000000LL));
-    return fs_is_file(out) ? 0 : 1;
+    if (!slash || (size_t)(slash - path) + 1 + sizeof(COVER_COPY_NAME) > cap)
+        return 0;
+    snprintf(out, cap, "%.*s/%s", (int)(slash - path), path, COVER_COPY_NAME);
+    return copy_is_fresh(path, out) ? 0 : 1;
 }
 
 void covers_queue(void *preview_data, const char *path, const char *copy)
@@ -208,7 +220,7 @@ static int write_copy(Job *j, void *request)
     Il2CppArray *jpg = (Il2CppArray *)call("ImageConversion.EncodeToJPG", U.encode, NULL, encode_args);
     int ok = 0;
     if (jpg) {
-        char tmp[300];
+        char tmp[640];
         snprintf(tmp, sizeof(tmp), "%s.tmp", j->copy);
         ok = fs_write_file(tmp, bridge_array_data(jpg), (size_t)il2cpp.array_length(jpg)) == 0 &&
              sceKernelRename(tmp, j->copy) == 0;
@@ -220,33 +232,19 @@ static int write_copy(Job *j, void *request)
     return ok;
 }
 
-// Removes copies of other sizes: the files directly in CM_COVER_ROOT_DIR (the 512 px copies of 500357f) and folders
-// other than this size's.
-static void remove_old(const char *name, int is_dir, void *ctx)
-{
-    (void)ctx;
-    char path[512];
-    snprintf(path, sizeof(path), "%s/%s", CM_COVER_ROOT_DIR, name);
-    if (!is_dir)
-        fs_remove(path);
-    else if (strcmp(path, CM_COVER_CACHE_DIR) != 0)
-        fs_remove_tree(path);
-}
-
 void covers_tick(void)
 {
     static int cleaned;
     if (!cleaned) {
         cleaned = 1;
-        int n = fs_list_entries(CM_COVER_ROOT_DIR, remove_old, NULL);
-        if (n > 1)
-            LOG("covers: removed old copies (other sizes) from %s", CM_COVER_ROOT_DIR);
+        if (fs_remove_tree(CM_OLD_COVER_DIR) == 0)
+            LOG("covers: removed the old copies in %s", CM_OLD_COVER_DIR);
     }
     if (g_next >= g_job_count || gameplay_level_running() || !resolve())
         return;
     Job *j = &g_jobs[g_next];
     if (!g_request) {
-        if (fs_is_file(j->copy)) { // made for another map with the same cover, or by an earlier run
+        if (copy_is_fresh(j->path, j->copy)) { // queued twice (a rescan while copies were being made)
             g_next++;
             finish_job(j, 1);
             return;

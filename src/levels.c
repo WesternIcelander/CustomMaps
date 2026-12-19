@@ -898,7 +898,7 @@ static void *build_level(const LibraryMap *map)
     char chosen[1024], original[1024];
     int copy_pending = 0;
     if (strcmp(cover, CM_DEFAULT_COVER) != 0) {
-        copy_pending = covers_choose(cover, map->hash, chosen, sizeof(chosen));
+        copy_pending = covers_choose(cover, chosen, sizeof(chosen));
         snprintf(original, sizeof(original), "%s", cover);
         snprintf(cover, sizeof(cover), "%s", copy_pending ? CM_DEFAULT_COVER : chosen);
     }

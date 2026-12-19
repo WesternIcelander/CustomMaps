@@ -290,7 +290,7 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
     - ✅ **Big map covers** (`src/covers.c`, 2026-12-18). Covers on PC go up to 4096x4096 (674 of Siggi's 1395 over
       512 px); decoded at full size (64 MB each) they closed the game in the menu (Chroma's and BeatSaverDownloader's
       crashes; a pack of the 23 biggest closed it within seconds). Now the game gets a 256 px JPEG copy from
-      `/data/beatsaber/custommaps/covers/256/` (the game's own song covers are 160x160; memory budget ~5.5 GB on a PS4 Pro,
+      `256.jpg` beside the cover in the map folder (so deleting a map deletes its copy; remade when older than the cover) (the game's own song covers are 160x160; memory budget ~5.5 GB on a PS4 Pro,
       ~5 GB on a base PS4), made once, in the menu, one at a time (decoded off the main thread, scaled
       on the GPU); the default cover shows until it exists. All 1178 made in 71 s (5-20 frames over 50 ms per
       20 s meanwhile); afterwards the same pack browses fine and scrolling it has no frame over 50 ms (longest 44 ms). A
