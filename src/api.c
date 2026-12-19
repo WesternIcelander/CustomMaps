@@ -179,6 +179,19 @@ int custommaps_delete_map(const char *level_id)
     return rc == 0 ? 0 : -1;
 }
 
+int custommaps_level_folder(const char *level_id, char *out, size_t cap)
+{
+    char folder[256];
+    if (!level_id || !out || cap == 0 || folder_for_level(level_id, folder, sizeof(folder)) != 0)
+        return -1;
+    int n = snprintf(out, cap, "%s/%s", CM_LEVELS_DIR, folder);
+    if (n < 0 || (size_t)n >= cap) {
+        out[0] = 0;
+        return -1;
+    }
+    return 0;
+}
+
 int custommaps_has_hash(const char *hex)
 {
     if (!hex || strlen(hex) != 40)

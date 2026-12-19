@@ -18,7 +18,7 @@
 
 // The version of this interface the installed CustomMaps offers (custommaps_api_version). Version 1: everything
 // below except what is marked with a later version. Check it before using what a later version adds.
-#define CUSTOMMAPS_API_VERSION 2
+#define CUSTOMMAPS_API_VERSION 3
 int custommaps_api_version(void);
 typedef int (*custommaps_api_version_fn)(void);
 
@@ -35,6 +35,13 @@ typedef int (*custommaps_request_reload_fn)(void);
 // level in the library or the folder can't be deleted.
 int custommaps_delete_map(const char *level_id);
 typedef int (*custommaps_delete_map_fn)(const char *level_id);
+
+// (Version 3.) The folder of a custom level, from its level id as the game has it ("custom_level_<HASH>", or with
+// "_<folder>" for a duplicate): an absolute path, e.g. /data/beatsaber/CustomLevels/<folder>. For mods that read their
+// own files from the map folder (e.g. Cinema's cinema-video.json). Any thread. Returns 0, or -1 if it isn't a custom
+// level in the library (built-in levels, maps not loaded yet) or out is too small.
+int custommaps_level_folder(const char *level_id, char *out, size_t cap);
+typedef int (*custommaps_level_folder_fn)(const char *level_id, char *out, size_t cap);
 
 // Registers a capability: something a map can require in its difficulty's _requirements, named exactly as on PC
 // (SongCore Collections.RegisterCapability), e.g. "Chroma". A difficulty that requires a capability nobody
