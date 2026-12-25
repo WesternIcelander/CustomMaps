@@ -16,6 +16,7 @@
 #include "gameplay.h"
 #include "deletebutton.h"
 #include "api.h"
+#include "playcheck.h"
 #include "probe.h"
 #include "library.h"
 
@@ -102,6 +103,8 @@ int32_t attr_public attr_entry plugin_load(int32_t argc, const char *argv[])
     }
 
     api_init();
+
+    playcheck_init();
     library_scan_start(); // native only: reads and hashes the maps while the game starts
     OrbisPthread thread;
     int rc = scePthreadCreate(&thread, NULL, main_thread, NULL, "custommaps_main");

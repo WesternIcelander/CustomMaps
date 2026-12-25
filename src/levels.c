@@ -25,6 +25,7 @@
 #include "json.h"
 #include "library.h"
 #include "log.h"
+#include "playcheck.h"
 
 #define PACK_ID   "custom_levelpack_CustomLevels" // SongCore's id for the CustomLevels folder
 #define PACK_NAME "Custom Levels"
@@ -1904,199 +1905,13 @@ static void hook_tick(void *self, const MethodInfo *mi)
         g_reload_wanted = 0;
 }
 
-// --- Suggested and required mods (SongCore ProcessBeatmapRequirements) -------------------------------------------
-// A difficulty lists the mods it needs in _customData._requirements (v4: customData.requirements). Mods say they're
-// there with custommaps_register_capability (custommaps.h; no plugin can reach it yet); names match exactly, as in
-// SongCore. When Play (or
-// Practice's Play) is pressed on a difficulty whose required mods aren't all registered, the game's own dialog (the
-// one it uses for the 360° notice, StartLevelOrShow360Prompt) asks first: Play anyway starts the level, Cancel
-// closes the dialog. Suggestions never ask.
-//
-// Before that, the off-grid check: a difficulty whose notes or bombs (or arc/chain heads) lie outside the 4x3 grid
-// crashes the game while the level loads (seen with Mope Mope, a Noodle Extensions map: IL2CPP threadpool worker,
-// null read). Such a difficulty gets a one-button dialog instead, unless a plugin turned the check off
-// (custommaps_set_off_grid_check). Arc and chain tails off the grid play fine (Accelerate Lawless, Inertia).
+// --- Suggested and required mods, and the off-grid check (playcheck.c) ------------------------------------------
+// When Play (or Practice's Play) is pressed on a difficulty whose required mods aren't all registered, the game's own
+// dialog (the one it uses for the 360° notice, StartLevelOrShow360Prompt) asks first: Play anyway starts the level,
+// Cancel closes the dialog. Suggestions never ask. A difficulty with notes off the grid gets a one-button dialog
+// instead, unless a plugin turned the check off (custommaps_set_off_grid_check).
 
 static int has_capability(const char *name) { return api_has_capability(name); }
-
-static volatile int g_off_grid_check = 1;
-
-int custommaps_set_off_grid_check(int enabled)
-{
-    int was = g_off_grid_check;
-    g_off_grid_check = enabled ? 1 : 0;
-    if (was != g_off_grid_check)
-        LOG("levels: off-grid check turned %s by another plugin", enabled ? "on" : "off");
-    return was;
-}
-
-static int json_str_is(const JsonNode *obj, const char *key, const char *value)
-{
-    const char *s = json_get_str(obj, key);
-    return s && strcmp(s, value) == 0;
-}
-
-static const char *k_difficulty_names[] = {"Easy", "Normal", "Hard", "Expert", "ExpertPlus"};
-
-// The Info.dat entry of a difficulty (v2 _difficultyBeatmaps[] item, v4 difficultyBeatmaps[] item), or NULL.
-static const JsonNode *find_difficulty(const JsonNode *root, int v4, const char *characteristic, int difficulty)
-{
-    if (!root || difficulty < 0 || difficulty > 4)
-        return NULL;
-    const char *name = k_difficulty_names[difficulty];
-    if (v4) {
-        for (const JsonNode *d = json_at(json_get(root, "difficultyBeatmaps"), 0); d; d = d->next)
-            if (json_str_is(d, "characteristic", characteristic) && json_str_is(d, "difficulty", name))
-                return d;
-        return NULL;
-    }
-    for (const JsonNode *s = json_at(json_get(root, "_difficultyBeatmapSets"), 0); s; s = s->next) {
-        if (!json_str_is(s, "_beatmapCharacteristicName", characteristic))
-            continue;
-        for (const JsonNode *d = json_at(json_get(s, "_difficultyBeatmaps"), 0); d; d = d->next)
-            if (json_str_is(d, "_difficulty", name))
-                return d;
-    }
-    return NULL;
-}
-
-// The required mods in a difficulty entry that nobody registered, as "A, B" into out. Returns how many.
-static int missing_requirements(const JsonNode *entry, int v4, char *out, size_t cap)
-{
-    out[0] = 0;
-    const JsonNode *list = json_get(json_get(entry, v4 ? "customData" : "_customData"), v4 ? "requirements" : "_requirements");
-    int n = 0;
-    for (const JsonNode *r = json_at(list, 0); r; r = r->next) {
-        if (r->type != JSON_STRING || has_capability(r->str))
-            continue;
-        size_t len = strlen(out);
-        snprintf(out + len, cap - len, "%s%s", n++ ? ", " : "", r->str);
-    }
-    return n;
-}
-
-// Streaming scan of a beatmap file (v2, v3 or v4) for notes and bombs, and arc/chain heads, outside the 4x3 grid.
-// A JSON tree of a big Noodle map needs tens of MB, more than the plugin heap has, so this reads the text once and
-// only looks at the members of objects directly inside the root's note arrays.
-typedef struct {
-    const char *p, *end;
-} Scan;
-
-static void scan_ws(Scan *s)
-{
-    while (s->p < s->end && (*s->p == ' ' || *s->p == '\t' || *s->p == '\n' || *s->p == '\r'))
-        s->p++;
-}
-
-// Skips a string at s->p (on its opening quote), copying up to cap-1 bytes of it (escapes kept raw) into out.
-static int scan_string(Scan *s, char *out, size_t cap)
-{
-    size_t n = 0;
-    s->p++;
-    while (s->p < s->end && *s->p != '"') {
-        if (*s->p == '\\' && s->p + 1 < s->end)
-            s->p++;
-        if (n + 1 < cap)
-            out[n++] = *s->p;
-        s->p++;
-    }
-    if (cap)
-        out[n] = 0;
-    if (s->p >= s->end)
-        return -1;
-    s->p++;
-    return 0;
-}
-
-static int is_note_array(const char *key)
-{
-    static const char *keys[] = {"_notes", "colorNotes", "bombNotes", "sliders", "burstSliders",
-                                 "colorNotesData", "bombNotesData", "arcsData", "chainsData"};
-    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
-        if (strcmp(key, keys[i]) == 0)
-            return 1;
-    return 0;
-}
-
-static int scan_off_grid(const char *text, size_t len)
-{
-    Scan s = {text, text + len};
-    if (len >= 3 && (unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
-        s.p += 3;
-    char stack[64];      // '{' or '[' per open container
-    int depth = 0, in_notes = 0, count = 0, has_x = 0, has_y = 0;
-    double x = 0, y = 0;
-    char key[32] = "", root_key[32] = "";
-    while (1) {
-        scan_ws(&s);
-        if (s.p >= s.end)
-            return depth == 0 ? count : -1;
-        char c = *s.p;
-        if (c == '{' || c == '[') {
-            if (depth >= (int)sizeof(stack))
-                return -1;
-            if (depth == 1 && c == '[')
-                in_notes = is_note_array(root_key);
-            if (depth == 2 && c == '{')
-                has_x = has_y = 0;
-            stack[depth++] = c;
-            key[0] = 0;
-            s.p++;
-        } else if (c == '}' || c == ']') {
-            if (depth == 0)
-                return -1;
-            depth--;
-            if (depth == 2 && c == '}' && in_notes && has_x && has_y && (x < 0 || x > 3 || y < 0 || y > 2))
-                count++;
-            if (depth == 1)
-                in_notes = 0;
-            s.p++;
-        } else if (c == ',' || c == ':') {
-            s.p++;
-        } else if (c == '"') {
-            char str[32];
-            if (scan_string(&s, str, sizeof(str)) != 0)
-                return -1;
-            scan_ws(&s);
-            if (s.p < s.end && *s.p == ':' && depth > 0 && stack[depth - 1] == '{') {
-                snprintf(key, sizeof(key), "%s", str);
-                if (depth == 1)
-                    snprintf(root_key, sizeof(root_key), "%s", str);
-            }
-        } else {
-            char *after;
-            double v = strtod(s.p, &after);
-            if (after == s.p) {               // true, false, null
-                while (s.p < s.end && *s.p >= 'a' && *s.p <= 'z')
-                    s.p++;
-                if (after == s.p)
-                    return -1;
-                continue;
-            }
-            if (after > s.end)
-                return -1;
-            s.p = after;
-            if (depth == 3 && in_notes) {
-                if (!strcmp(key, "_lineIndex") || !strcmp(key, "x"))
-                    x = v, has_x = 1;
-                else if (!strcmp(key, "_lineLayer") || !strcmp(key, "y"))
-                    y = v, has_y = 1;
-            }
-        }
-    }
-}
-
-// Off-grid notes in a beatmap file, or -1 if it can't be read or parsed.
-static int beatmap_off_grid(const char *path)
-{
-    char *text = NULL;
-    size_t len = 0;
-    if (fs_read_file(path, &text, &len) != 0)
-        return -1;
-    int n = scan_off_grid(text, len);
-    free(text);
-    return n;
-}
 
 typedef void (*start_prompt_fn)(void *self, void *before_scene_switch, uint8_t practice, const MethodInfo *mi);
 typedef void (*prompt_answer_fn)(void *closure, int32_t button, const MethodInfo *mi);
@@ -2164,32 +1979,16 @@ static int prompt_for_requirements(void *self, void *before_scene_switch, uint8_
     struct { void *characteristic; int32_t difficulty; int32_t pad; Il2CppString *level_id; } key =
         *(typeof(key) *)il2cpp.object_unbox(boxed);
     const LibraryMap *map = key.characteristic ? map_for_level_id(key.level_id) : NULL;
-    char characteristic[64], missing[256], file[256] = "";
+    char characteristic[64], folder[600];
     if (!map)
         return 0;
     utf8(AT(key.characteristic, 0x30, Il2CppString *), characteristic, sizeof(characteristic)); // _serializedName
-    int v4 = map->version_major >= 4, n_missing = 0, off_grid = 0;
-    Json json;
-    memset(&json, 0, sizeof(json));
-    const JsonNode *entry = find_difficulty(json_parse(&json, map->info, strlen(map->info)), v4, characteristic,
-                                            key.difficulty);
-    if (entry) {
-        n_missing = missing_requirements(entry, v4, missing, sizeof(missing));
-        const char *name = json_get_str(entry, v4 ? "beatmapDataFilename" : "_beatmapFilename");
-        snprintf(file, sizeof(file), "%s", name ? name : "");
-    }
-    json_free(&json);
-    if (g_off_grid_check && file[0]) {
-        char path[1024];
-        snprintf(path, sizeof(path), "%s/%s/%s", CM_LEVELS_DIR, map->folder, file);
-        uint64_t t0 = sceKernelGetProcessTime();
-        off_grid = beatmap_off_grid(path);
-        if (off_grid != 0)
-            LOG("levels: %s %s: %d notes off the grid (%u ms)", map->folder, file, off_grid,
-                (unsigned)((sceKernelGetProcessTime() - t0) / 1000));
-        if (off_grid < 0)
-            off_grid = 0; // unreadable: the game's own loader reports it
-    }
+    snprintf(folder, sizeof(folder), "%s/%s", CM_LEVELS_DIR, map->folder);
+    PlayCheck check;
+    if (playcheck_run(folder, map->info, characteristic, key.difficulty, &check) != 0)
+        return 0;
+    int n_missing = check.n_missing, off_grid = check.off_grid > 0 ? check.off_grid : 0; // unreadable: the game's own loader reports it
+    const char *missing = check.missing;
     if (!n_missing && !off_grid)
         return 0;
     void *dialog = AT(self, 0x110, void *); // _safeAreaFocusedSimpleDialogPromptViewController

@@ -234,6 +234,11 @@ Rules carried over from FPFCMode (see its PLAN "Lessons" and step 5):
       `sceKernelDlsym`. At startup CustomMaps looks itself up that way and logs "exports: found by name".
     - `custommaps_unregister_capability` (Chroma's request, for its "Disable Chroma Events" setting as on PC). The
       capability list lives in `src/api.c` behind a mutex (registering wasn't thread-safe before).
+    - **API version 4:** `custommaps_can_play(level_id, characteristic, difficulty, reason, cap)` (BeatTogether's
+      request, 2026-12-25: a multiplayer lobby doesn't go through Solo's Play button, so it answers "not owned" for
+      a difficulty that would crash). The checks moved to `src/playcheck.c`, shared by the Solo dialog and the
+      export; any thread; the off-grid scan is cached per beatmap file (path, size, mtime). Host test:
+      `tests/host/playcheck.sh` (every difficulty of the PC library).
     - Not built: a panel listing a difficulty's requirements and suggestions (`_suggestions` never block).
     - In the library: Noodle Extensions 80 maps, Chroma 28 (350 more only suggest it), Mapping Extensions 13, Vivify
       10, Cinema 2.

@@ -18,7 +18,7 @@
 
 // The version of this interface the installed CustomMaps offers (custommaps_api_version). Version 1: everything
 // below except what is marked with a later version. Check it before using what a later version adds.
-#define CUSTOMMAPS_API_VERSION 3
+#define CUSTOMMAPS_API_VERSION 4
 int custommaps_api_version(void);
 typedef int (*custommaps_api_version_fn)(void);
 
@@ -60,6 +60,19 @@ typedef int (*custommaps_unregister_capability_fn)(const char *name);
 // handles those maps turns the check off with enabled = 0. Returns the previous setting (1 = on, the default).
 int custommaps_set_off_grid_check(int enabled);
 typedef int (*custommaps_set_off_grid_check_fn)(int enabled);
+
+// (Version 4.) Can this console play a difficulty of a custom level, for paths that don't go through Solo's Play
+// button (which runs the same check and asks or refuses itself), e.g. a multiplayer lobby? level_id as the game has
+// it ("custom_level_<HASH>", or with "_<folder>" for a duplicate); characteristic: its serialized name ("Standard",
+// "OneSaber", "360Degree", ...); difficulty: BeatmapDifficulty (Easy 0 .. ExpertPlus 4).
+// Returns 1 = playable; 0 = not: notes off the grid (only while the off-grid check is on), a required mod nobody
+// registered, or a missing beatmap file; -1 = no such level or difficulty in the library. reason (may be NULL) gets a
+// short text for a log ("" when playable). Any thread. Reads Info.dat each call (small); the off-grid scan of a
+// difficulty's beatmap file (up to ~100 ms for a big file) is cached by the file's path, size and mtime, so call it
+// once off the main thread (or on selection) and later calls are cheap.
+int custommaps_can_play(const char *level_id, const char *characteristic, int difficulty, char *reason, size_t cap);
+typedef int (*custommaps_can_play_fn)(const char *level_id, const char *characteristic, int difficulty, char *reason,
+                                      size_t cap);
 
 // Adds a button to the mod menu, the panel left of the main menu (as the mod buttons on PC). fn(context) runs on the
 // game's main thread when the button is pressed; from there a mod can open its own screen. Buttons appear in the
